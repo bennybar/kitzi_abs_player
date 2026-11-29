@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.SegmentedButton
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.FilterList
@@ -344,8 +345,18 @@ fun SettingsScreen(
         }
 
         // ---------- Debug & logging ----------
-        if (matches("debug", "logging", "log")) {
+        if (matches("debug", "logging", "log", "analytics", "usage", "crash", "privacy")) {
             Section("Debug & logging")
+            var analytics by remember { mutableStateOf(com.bennybar.kitzi.data.Analytics.enabled) }
+            ToggleRow(
+                Icons.Default.Analytics,
+                "Share anonymous usage",
+                "Usage statistics and crash reports, with no account details or book titles. Helps fix bugs.",
+                analytics,
+            ) {
+                analytics = it
+                com.bennybar.kitzi.data.Analytics.enabled = it
+            }
             val logCtx = androidx.compose.ui.platform.LocalContext.current
             var logging by remember { mutableStateOf(com.bennybar.kitzi.data.SessionLogger.isRunning) }
             ToggleRow(
@@ -663,6 +674,8 @@ private fun BackupDialog(onDismiss: () -> Unit) {
                                 com.bennybar.kitzi.ui.UiPrefsState.load(prefs)
                                 // Restored new-release / Shelfarr notifications start (or stop) checking.
                                 RadarWorker.schedule(context)
+                                // Restored with analytics off: drop what's queued now.
+                                com.bennybar.kitzi.data.Analytics.enabled = prefs.getBoolean(com.bennybar.kitzi.data.Analytics.KEY_ENABLED, true)
                             }
                         },
                         enabled = json.isNotBlank(), modifier = Modifier.weight(1f),

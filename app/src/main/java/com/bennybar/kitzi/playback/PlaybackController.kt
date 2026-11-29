@@ -499,6 +499,7 @@ class PlaybackController(
         // by generation on clear so a superseded double-tap can't switch off the
         // spinner the newer tap is still relying on.
         if (startPlaying) _preparing.value = true
+        if (startPlaying) com.bennybar.kitzi.data.Analytics.playPressed()
         try {
         loadMutex.withLock {
             // A newer tap arrived while this one waited for the lock — abandon it
@@ -1102,6 +1103,7 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
             if (isPlaying) {
+                com.bennybar.kitzi.data.Analytics.playbackStarted(downloaded = _nowPlaying.value?.isLocal == true)
                 positionDirty = true
                 needsFreshLoad = false
                 accrual.onPlaybackStarted()
@@ -1169,6 +1171,11 @@ class PlaybackController(
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) = applyVoiceBoost()
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            val status = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
+            com.bennybar.kitzi.data.Analytics.playbackError(error.errorCodeName, status)
+        }
     }
 
     private fun hydrateDurations() {

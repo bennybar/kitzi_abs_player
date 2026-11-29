@@ -18,6 +18,10 @@ import java.util.concurrent.TimeUnit
 /** The watch app's state and services, one per process. */
 class Kitzi private constructor(context: Context) {
     val app: Context = context.applicationContext
+    init {
+        // First, so its crash handler covers everything after.
+        Analytics.init(app, app.getSharedPreferences("kitzi_wear", Context.MODE_PRIVATE), Analytics.KEY_ENABLED)
+    }
     val store = Store(app)
     val api = Api(store)
     val downloads = Downloads(app, store)

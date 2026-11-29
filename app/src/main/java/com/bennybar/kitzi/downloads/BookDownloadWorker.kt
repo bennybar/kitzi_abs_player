@@ -151,6 +151,7 @@ class BookDownloadWorker(
                 // 416: the partial already holds the whole file.
                 if (resp.code == 416 && resumeFrom > 0) return@use
                 if (!resp.isSuccessful) {
+                    com.bennybar.kitzi.data.Analytics.downloadError("http", resp.code)
                     return if (resp.code in 400..499) Outcome.PERMANENT else Outcome.TRANSIENT
                 }
                 val body = resp.body ?: return Outcome.TRANSIENT
@@ -192,6 +193,7 @@ class BookDownloadWorker(
             // Only publish under the real name once the bytes are all there, so a
             // half-written file can never be mistaken for a finished track.
             if (!partial.renameTo(target) || !target.exists() || target.length() <= 0) {
+                com.bennybar.kitzi.data.Analytics.downloadError("rename", 0)
                 partial.delete()
                 Outcome.TRANSIENT
             } else {
@@ -201,6 +203,7 @@ class BookDownloadWorker(
         } catch (e: Exception) {
             // The partial is kept: the retry resumes it with a Range request.
             Log.w(TAG, "download failed: $itemId/$filename", e)
+            if (!isStopped) com.bennybar.kitzi.data.Analytics.downloadError(e.javaClass.simpleName, 0)
             Outcome.TRANSIENT
         }
     }

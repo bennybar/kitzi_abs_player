@@ -33,7 +33,11 @@ class KitziApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         createAudioNotificationChannel()
-        Analytics.init(this)
+        Analytics.init(
+            this,
+            getSharedPreferences(com.bennybar.kitzi.data.legacy.FlutterPrefs.FILE_NAME, Context.MODE_PRIVATE),
+            com.bennybar.kitzi.data.legacy.FlutterPrefs.KEY_PREFIX + Analytics.KEY_ENABLED,
+        )
         // The "app open" ping is sent from MainActivity: this runs on every process
         // start, including background ones (the sync worker, media buttons, Android
         // Auto), which cost a request each and inflated the daily-user count.

@@ -186,6 +186,7 @@ class WearPlayer(private val context: Context, private val k: Kitzi) {
             return null
         }
         _loading.value = true
+        Analytics.playPressed()
         try {
             runs++
             if (current != null) stop()
@@ -632,6 +633,7 @@ class WearPlayer(private val context: Context, private val k: Kitzi) {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
             if (isPlaying) {
+                Analytics.playbackStarted(downloaded = _nowPlaying.value?.local == true)
                 playingSince = SystemClock.elapsedRealtime()
                 _recoveries.value = 0
                 if (_status.value == LOST) _status.value = null
@@ -679,6 +681,8 @@ class WearPlayer(private val context: Context, private val k: Kitzi) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val status = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
+            Analytics.playbackError(error.errorCodeName, status)
             val np = _nowPlaying.value
             // A streamed book that lost its connection: try again at its place, as
             // the watchdog would; past the last try, pause and say so.

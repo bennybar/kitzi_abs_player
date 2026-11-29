@@ -158,6 +158,10 @@ class MainActivity : ComponentActivity() {
                 KitziTheme(darkTheme = dark) { App() }
             }
         }
+        // Process start to the first frame drawn.
+        if (savedInstanceState == null) androidx.core.view.OneShotPreDrawListener.add(window.decorView) {
+            com.bennybar.kitzi.data.Analytics.coldStart()
+        }
     }
 
     /**
@@ -202,8 +206,8 @@ private val tappedNotification = mutableStateOf<android.content.Intent?>(null)
 val LocalMiniPlayerInset = androidx.compose.runtime.staticCompositionLocalOf { 0.dp }
 
 /** Every possible tab. Which ones actually show is decided by the settings. */
-private enum class Tab(val label: String, val icon: ImageVector) {
-    BOOKS("Books", Icons.Default.LibraryBooks),
+private enum class Tab(val label: String, val icon: ImageVector, val screenName: String = label) {
+    BOOKS("Books", Icons.Default.LibraryBooks, "Library"),
     SERIES("Series", Icons.Default.AutoStories),
     AUTHORS("Authors", Icons.Default.Person),
     QUEUE("Queue", Icons.AutoMirrored.Filled.QueueMusic),
@@ -262,6 +266,30 @@ private fun Overlay.key(): String = when (this) {
         is com.bennybar.kitzi.ui.audible.AudibleListRoute.Narrator -> "alist:narrator|${r.name}"
         is com.bennybar.kitzi.ui.audible.AudibleListRoute.Series -> "alist:series|${r.asin}|${r.title}"
     }
+}
+
+/** The screen's name for analytics: the kind of screen only, never its id, title or query. */
+private fun Overlay.screenName(): String = when (this) {
+    is Overlay.BookDetail -> "Book"
+    Overlay.Series -> "Series"
+    Overlay.Stats -> "Stats"
+    Overlay.Profile -> "Profile"
+    is Overlay.FindBook -> "Find Book"
+    is Overlay.Audible -> "Audible"
+    is Overlay.Genre -> "Audible Genre"
+    is Overlay.AudibleList -> "Audible List"
+    is Overlay.ShelfarrRequest -> "Shelfarr Request"
+    Overlay.ShelfarrSettings -> "Shelfarr Settings"
+    Overlay.AchewSettings -> "Achew Settings"
+    Overlay.AchewWeb -> "Achew"
+    Overlay.Narrators -> "Narrators"
+    is Overlay.Narrator -> "Narrator"
+    Overlay.WhatNext -> "What Next"
+    Overlay.YearInReview -> "Year in Review"
+    Overlay.SmartShelves -> "Smart Shelves"
+    Overlay.LibraryHealth -> "Library Health"
+    is Overlay.SmartShelf -> "Smart Shelf"
+    Overlay.Releases -> "New Releases"
 }
 
 private fun overlayFrom(s: String): Overlay? = when {
@@ -480,6 +508,7 @@ private fun App() {
     val popOverlay: () -> Unit = { overlays = overlays.dropLast(1) }
 
     if (!signedIn) {
+        LaunchedEffect(Unit) { com.bennybar.kitzi.data.Analytics.screen("Login") }
         Scaffold(Modifier.fillMaxSize()) { insets ->
             Box(Modifier.fillMaxSize().padding(insets)) {
                 LoginScreen(onSignedIn = { signedIn = true })
@@ -523,6 +552,13 @@ private fun App() {
     // the mini-player (a full-height bottom sheet), matching the Flutter app.
     var playerCard by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (playerAsTab) playerCard = false
+
+    val screenName = when {
+        playerCard -> "Player"
+        overlay != null -> overlay.screenName()
+        else -> tab.screenName
+    }
+    LaunchedEffect(screenName) { com.bennybar.kitzi.data.Analytics.screen(screenName) }
 
     val openPlayer = {
         if (playerAsTab) { tab = Tab.PLAYER; overlays = emptyList() } else playerCard = true

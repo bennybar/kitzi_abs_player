@@ -126,6 +126,7 @@ fun LibraryScreen(
     val summary by vm.summary.collectAsStateWithLifecycle()
     val progressById by vm.progress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    LaunchedEffect(books.isNotEmpty()) { if (books.isNotEmpty()) com.bennybar.kitzi.data.Analytics.libraryReady() }
 
     // The set of fully-downloaded items, for the row's download badge. Refreshed
     // when the library refreshes.

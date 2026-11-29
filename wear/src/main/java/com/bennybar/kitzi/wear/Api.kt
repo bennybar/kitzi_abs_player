@@ -44,6 +44,8 @@ class Api(private val store: Store) {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        // First, so failed calls are reported with the answer after any token refresh.
+        .addInterceptor(Analytics.errorInterceptor)
         .addInterceptor { chain ->
             val req = chain.request()
             val b = req.newBuilder().header("User-Agent", USER_AGENT)

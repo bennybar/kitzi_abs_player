@@ -54,6 +54,7 @@ object SettingsBackup {
         "detailed_play_history_enabled",
         "notify_new_releases",
         "notify_shelfarr_ready",
+        com.bennybar.kitzi.data.Analytics.KEY_ENABLED,
     )
 
     private val intKeys = listOf(

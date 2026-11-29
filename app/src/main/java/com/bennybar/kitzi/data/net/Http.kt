@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 object Http {
 
     fun authClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(com.bennybar.kitzi.data.Analytics.errorInterceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -23,6 +24,8 @@ object Http {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // First, so failed calls are reported with the answer after any token refresh.
+            .addInterceptor(com.bennybar.kitzi.data.Analytics.errorInterceptor)
             .addInterceptor(AuthInterceptor(session, refresher))
             .build()
 }

@@ -620,6 +620,7 @@ fun SettingsScreen(k: Kitzi) {
     var wifiOnly by remember { mutableStateOf(k.store.wifiOnly) }
     var autoDownload by remember { mutableStateOf(k.store.autoDownload) }
     var limit by remember { mutableStateOf(k.store.storageLimitGb) }
+    var analytics by remember { mutableStateOf(com.bennybar.kitzi.wear.Analytics.enabled) }
     var confirmSignOut by remember { mutableStateOf(false) }
     /** Positions saved offline that sign-out would lose (asked once more). */
     var unsent by remember { mutableStateOf(0) }
@@ -655,6 +656,15 @@ fun SettingsScreen(k: Kitzi) {
                     },
                     label = { Text("Download limit") },
                     secondaryLabel = { Text(if (limit == 0) "No limit" else "$limit GB") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                SwitchButton(
+                    checked = analytics,
+                    onCheckedChange = { analytics = it; com.bennybar.kitzi.wear.Analytics.enabled = it },
+                    label = { Text("Share anonymous usage") },
+                    secondaryLabel = { Text("Usage statistics and crash reports, with no account details or book titles. Helps fix bugs.") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

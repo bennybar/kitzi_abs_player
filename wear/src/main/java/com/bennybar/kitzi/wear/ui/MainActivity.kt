@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val k = Kitzi.init(this)
+        // Not when Android re-creates the activity.
+        if (savedInstanceState == null) com.bennybar.kitzi.wear.Analytics.logAppOpen()
         // Covers through the signed-in client (the cover endpoint needs the token).
         Coil.setImageLoader(ImageLoader.Builder(this).okHttpClient(k.api.client).crossfade(true).build())
         if (Build.VERSION.SDK_INT >= 33) {
