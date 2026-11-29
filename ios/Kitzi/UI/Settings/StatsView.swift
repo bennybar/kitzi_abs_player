@@ -26,7 +26,7 @@ struct StatsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                NavigationLink { YearInReviewView() } label: {
+                NavigationLink { YearInReviewView().countlyView("Year in Review") } label: {
                     Label("\(String(Calendar.current.component(.year, from: Date()))) in Review", systemImage: "sparkles")
                         .font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)

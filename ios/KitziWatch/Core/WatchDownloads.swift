@@ -295,6 +295,7 @@ final class WatchDownloads {
     /// Network trouble retries the track a few times; a refusal fails the book.
     func trackFailed(_ id: String, track: Int, httpCode: Int?, resumeData: Data?) {
         guard plans[id] != nil else { return }
+        Countly.shared.error("download_error", ["kind": "track", "status": httpCode ?? 0])
         let key = "\(id)|\(track)"
         if httpCode == 401 {
             // An expired sign-in (the watch's own session, after an hour; watchOS

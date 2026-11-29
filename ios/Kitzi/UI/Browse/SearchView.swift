@@ -56,7 +56,7 @@ struct SearchView: View {
         .navigationTitle("Search")
         // Always showing: a search screen with its field hidden until you pull down is no use.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title, author, series, narrator")
-        .navigationDestination(for: FindBookRoute.self) { FindBookView(initialQuery: $0.query) }
+        .navigationDestination(for: FindBookRoute.self) { FindBookView(initialQuery: $0.query).countlyView("Find Book") }
         #if DEBUG
         // Test hook (simulator screenshots): start with a search typed.
         .onAppear { if query.isEmpty, let t = ProcessInfo.processInfo.environment["KITZI_TEST_SEARCH"] { query = t } }

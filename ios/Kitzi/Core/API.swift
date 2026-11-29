@@ -56,6 +56,8 @@ final class API {
             (data, resp) = try await session.data(for: req)
             code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         }
+        // (404 and 405 are expected: no progress yet, an older server's verbs.)
+        if code >= 400, code != 404, code != 405 { Countly.shared.apiError(path, status: code) }
         return (code, data)
     }
 

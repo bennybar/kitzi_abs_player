@@ -14,8 +14,8 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     SWIFT_APPROACHABLE_CONCURRENCY: YES
-    MARKETING_VERSION: "2.0.401"
-    CURRENT_PROJECT_VERSION: "401"
+    MARKETING_VERSION: "2.0.403"
+    CURRENT_PROJECT_VERSION: "403"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 targets:
   Kitzi:
@@ -25,6 +25,7 @@ targets:
       - path: Kitzi
       - path: Shared
       - path: WatchLink
+      - path: Analytics
     dependencies:
       - target: KitziActivity
       - target: KitziWatch
@@ -84,6 +85,7 @@ targets:
       - path: KitziWatchShared
       - path: KitziWatch
       - path: WatchLink
+      - path: Analytics
       - path: KitziWatchWidget/WidgetBook.swift
       # The iPhone app's server, sign-in and model code, shared as is.
       - path: Kitzi/Core/JSON.swift

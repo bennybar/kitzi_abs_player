@@ -1,6 +1,6 @@
 PRIVACY POLICY
 
-Last updated: July 16, 2026
+Last updated: November 29, 2026
 
 INTRODUCTION
 
@@ -57,10 +57,13 @@ The App connects to the Audiobookshelf server you configure, for:
 - Authentication and user management
 - Content delivery and streaming
 
-The App also sends anonymous usage analytics (for example, that the app was
-opened) to Aptabase, a privacy-friendly analytics service. These events carry no
-account information, no user id, and no device fingerprint. The App uses no
-advertising and no crash-reporting services.
+The App sends anonymous usage statistics and crash reports to a server run by
+the developer (countly.ibarak.org). They include the app and system version, the
+device model, the screens used, how long things take to load, errors, and the
+country set on your phone. They carry no account information, no server
+address, no book titles and no IP-based location; each install is identified
+only by a random id. You can turn this off in Settings. The App uses no
+advertising.
 
 DATA RETENTION
 

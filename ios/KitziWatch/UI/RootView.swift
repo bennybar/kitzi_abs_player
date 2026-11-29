@@ -56,15 +56,16 @@ struct WatchRootView: View {
         if model.signedIn {
             NavigationStack(path: $nav.path) {
                 HomeView()
+                    .countlyView("Home")
                     .navigationDestination(for: WatchRoute.self) { r in
                         switch r {
-                        case .book(let id): BookView(id: id).zoomIn("book-\(id)", zoom)
-                        case .libraryBook(let b): BookView(id: b.id, given: b)
-                        case .library: LibraryView()
-                        case .player: PlayerView().zoomIn("player", zoom)
-                        case .remote: RemoteView()
-                        case .settings: SettingsView()
-                        case .downloads: DownloadsView()
+                        case .book(let id): BookView(id: id).countlyView("Book").zoomIn("book-\(id)", zoom)
+                        case .libraryBook(let b): BookView(id: b.id, given: b).countlyView("Book")
+                        case .library: LibraryView().countlyView("Library")
+                        case .player: PlayerView().countlyView("Player").zoomIn("player", zoom)
+                        case .remote: RemoteView().countlyView("Remote")
+                        case .settings: SettingsView().countlyView("Settings")
+                        case .downloads: DownloadsView().countlyView("Downloads")
                         }
                     }
             }

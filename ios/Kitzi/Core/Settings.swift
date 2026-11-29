@@ -68,6 +68,10 @@ final class AppSettings {
     var seekForwardSec: Int { didSet { d.set(seekForwardSec, forKey: "ui_seek_forward_seconds") } }
     var shakeExtendsSleep: Bool { didSet { d.set(shakeExtendsSleep, forKey: "shake_extends_sleep") } }
 
+    // Privacy
+    /// Anonymous usage statistics and crash reports (Countly saves the key).
+    var analyticsEnabled: Bool { didSet { Countly.shared.setEnabled(analyticsEnabled) } }
+
     private init() {
         let d = UserDefaults.standard
         func b(_ key: String, _ def: Bool) -> Bool { d.object(forKey: key) as? Bool ?? def }
@@ -111,6 +115,7 @@ final class AppSettings {
         seekBackSec = i("ui_seek_backward_seconds", 30)
         seekForwardSec = i("ui_seek_forward_seconds", 30)
         shakeExtendsSleep = b("shake_extends_sleep", true)
+        analyticsEnabled = b(Countly.enabledKey, true)
     }
 }
 

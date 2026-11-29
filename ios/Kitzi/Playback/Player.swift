@@ -183,6 +183,7 @@ final class Player {
     /// Audio actually playing or not: listening time follows this, not the button.
     private func timeControlChanged(_ status: AVPlayer.TimeControlStatus) {
         if status == .playing {
+            Countly.shared.playbackStarted(local: nowPlaying?.isLocal == true)
             if audibleSince == nil { audibleSince = CACurrentMediaTime() }
         } else {
             accrue(stopping: true)
@@ -210,6 +211,7 @@ final class Player {
             // position would be the track's start.
             if let s = pendingSeek { Self.seek(av, to: s) }
         case .failed:
+            Countly.shared.error("playback_error", ["kind": "item_failed", "status": (current.error as NSError?)?.code ?? 0])
             itemReady = false
             let wasPlaying = isPlaying
             av.pause()
@@ -321,6 +323,7 @@ final class Player {
     /// Plays [book] from the newer of the local and server positions. Nil, or why it can't.
     @discardableResult
     func play(_ book: Book, startPlaying: Bool = true) async -> String? {
+        if startPlaying { Countly.shared.playPressed() }
         if nowPlaying?.book.id == book.id, av.currentItem != nil {
             if startPlaying { resume() }
             return nil
@@ -340,6 +343,7 @@ final class Player {
             if AppSettings.shared.syncBeforePlay { await syncWithTimeout(book.id, seconds: 4) }
             await api.ensureFreshToken()
             guard let s = await api.openSession(book.id), !s.tracks.isEmpty else {
+                if gen == loadGeneration { Countly.shared.error("playback_error", ["kind": "open_session", "status": 0]) }
                 return gen == loadGeneration ? "Couldn't start this book. Check your connection — downloaded books always play offline." : nil
             }
             guard gen == loadGeneration else { if let id = s.id { await api.closeSession(id) }; return nil }
@@ -577,6 +581,7 @@ final class Player {
     func togglePlay() { isPlaying ? pause() : resume() }
 
     func resume(skipRewind: Bool = false) {
+        Countly.shared.playPressed()
         guard let np = nowPlaying else {
             if let id = Store.string(Store.lastItemKey), let b = library.byId[id] {
                 Task { if let why = await play(b) { Haptics.failure(); Toast.show(why) } }

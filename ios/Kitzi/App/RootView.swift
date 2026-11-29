@@ -54,22 +54,22 @@ struct MainView: View {
         TabView(selection: $tab) {
             Tab("Library", systemImage: "books.vertical", value: "books") { HomeView() }
             if settings.showSeriesTab {
-                Tab("Series", systemImage: "rectangle.stack", value: "series") { NavigationStack { SeriesView().kitziDestinations() } }
+                Tab("Series", systemImage: "rectangle.stack", value: "series") { NavigationStack { SeriesView().countlyView("Series").kitziDestinations() } }
             }
             if settings.showAuthorsTab {
-                Tab("Authors", systemImage: "person.2", value: "authors") { NavigationStack { AuthorsView().kitziDestinations() } }
+                Tab("Authors", systemImage: "person.2", value: "authors") { NavigationStack { AuthorsView().countlyView("Authors").kitziDestinations() } }
             }
             if settings.showQueueTab {
-                Tab("Queue", systemImage: "list.bullet", value: "queue") { NavigationStack { QueueView().kitziDestinations() } }
+                Tab("Queue", systemImage: "list.bullet", value: "queue") { NavigationStack { QueueView().countlyView("Queue").kitziDestinations() } }
             }
             if settings.showShelfarrTab && Shelfarr.shared.configured {
-                Tab("Shelfarr", systemImage: "tray.and.arrow.down", value: "shelfarr") { NavigationStack { ShelfarrView().kitziDestinations() } }
+                Tab("Shelfarr", systemImage: "tray.and.arrow.down", value: "shelfarr") { NavigationStack { ShelfarrView().countlyView("Shelfarr").kitziDestinations() } }
             }
-            Tab("Downloads", systemImage: "arrow.down.circle", value: "downloads") { NavigationStack { DownloadsView().kitziDestinations() } }
-            Tab("Settings", systemImage: "gearshape", value: "settings") { NavigationStack { SettingsView().kitziDestinations() } }
+            Tab("Downloads", systemImage: "arrow.down.circle", value: "downloads") { NavigationStack { DownloadsView().countlyView("Downloads").kitziDestinations() } }
+            Tab("Settings", systemImage: "gearshape", value: "settings") { NavigationStack { SettingsView().countlyView("Settings").kitziDestinations() } }
             // The system's search tab (its own button beside the bar): the library, and Audible.
             Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
-                NavigationStack { SearchView().kitziDestinations() }
+                NavigationStack { SearchView().countlyView("Search").kitziDestinations() }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -82,6 +82,7 @@ struct MainView: View {
         // mini-player's cover: either way, pull down to close it.
         .sheet(isPresented: Binding(get: { showPlayer && !settings.fullScreenPlayer }, set: { showPlayer = $0 })) {
             PlayerView()
+                .countlyView("Player")
                 .navigationTransition(.zoom(sourceID: "np", in: playerZoom))
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -91,6 +92,7 @@ struct MainView: View {
             // The zoom also gives the full-screen player iOS's own interactive
             // pull-down to close.
             PlayerView()
+                .countlyView("Player")
                 .navigationTransition(.zoom(sourceID: "np", in: playerZoom))
         }
         // From a notification's sheet: the sheet goes first (one presenter at a time).

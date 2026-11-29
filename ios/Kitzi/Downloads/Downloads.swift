@@ -164,7 +164,10 @@ final class Downloads {
         guard plans[id] == nil, states[id] != .done else { return true }
         states[id] = .queued
         guard let item = try? await API.shared.item(id, expanded: true), let base = API.shared.base,
-              let media = item.obj("media") else { states[id] = .failed; return false }
+              let media = item.obj("media") else {
+            Countly.shared.error("download_error", ["kind": "plan", "status": 0])
+            states[id] = .failed; return false
+        }
         var book = Book.from(item) ?? LibraryStore.shared.byId[id]
         book?.isAudioBook = true
         let trackJson = media.objs("tracks").sorted { ($0.int("index") ?? 0) < ($1.int("index") ?? 0) }
@@ -330,6 +333,7 @@ final class Downloads {
         let key = "\(id)|\(track)"
         let n = (attempts[key] ?? 0) + 1
         attempts[key] = n
+        Countly.shared.error("download_error", ["kind": "track", "status": httpCode ?? 0])
         if let code = httpCode, (400..<500).contains(code), code != 401, code != 408, code != 429 {
             failed(id); return
         }

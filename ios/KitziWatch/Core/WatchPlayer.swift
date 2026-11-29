@@ -138,6 +138,7 @@ final class WatchPlayer {
         // Busy before the old book stops: a second tap meanwhile mustn't start
         // another load (and open a second server session).
         guard !loading else { return nil }
+        Countly.shared.playPressed()
         loading = true
         defer { loading = false }
         runs += 1
@@ -163,6 +164,7 @@ final class WatchPlayer {
             }
             if let left = Store.openStream { Task { await api.closeSession(left) } }
             guard let s = await api.openSession(book.id, hls: true) else {
+                Countly.shared.error("playback_error", ["kind": "open_session", "status": 0])
                 endAudioSession()
                 return "Can't reach the server. Download the book to listen offline."
             }
@@ -320,6 +322,7 @@ final class WatchPlayer {
     /// (listened on the phone during the pause), like a fresh start does.
     func resume() async -> String? {
         guard let np = nowPlaying, !loading else { return nil }
+        Countly.shared.playPressed()
         // Streamed until now, and downloaded since: plays on from the file (no
         // stream to keep open, nothing more to fetch).
         if !np.isLocal, !jumping, WatchDownloads.shared.isDownloaded(np.book.id) {
@@ -577,6 +580,7 @@ final class WatchPlayer {
         let s = AVPlayer.TimeControlStatus(rawValue: status) ?? .paused
         accrue()
         audible = s == .playing
+        if audible { Countly.shared.playbackStarted(local: nowPlaying?.isLocal == true) }
         playingSince = audible ? Date() : nil
         buffering = s == .waitingToPlayAtSpecifiedRate
         let playing = s != .paused
@@ -646,6 +650,7 @@ final class WatchPlayer {
         guard failed || Date().timeIntervalSince(since) >= (limit ?? 60) else { return }
         guard limit != nil else {
             av.pause()
+            Countly.shared.error("playback_error", ["kind": failed ? "stream_failed" : "stream_stalled", "status": (av.currentItem?.error as NSError?)?.code ?? 0])
             streamError = "Lost the connection. Tap Play to try again."
             stalledSince = nil
             return

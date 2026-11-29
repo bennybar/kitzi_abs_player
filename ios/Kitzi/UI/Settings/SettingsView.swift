@@ -26,6 +26,7 @@ struct SettingsView: View {
         "ui_seek_forward_seconds", "shake_extends_sleep", "playback_speed",
         "ui_queue_tab_enabled", "ui_shelfarr_tab", "ui_achew_enabled", "ui_carousel_off", "ui_authors_list",
         "ui_next_in_series", "ui_full_screen_player", "ui_home_top", "ui_home_gradient", "ui_smart_shelves",
+        "analytics_enabled",
     ]
     private let seekOptions = [5, 10, 15, 30, 45, 60, 90]
 
@@ -48,7 +49,7 @@ struct SettingsView: View {
                         Text("New and coming books from your authors, the series you listen to, and narrators you follow")
                     }
                     if s.radar {
-                        NavigationLink { ReleasesView() } label: { Label("New releases", systemImage: "dot.radiowaves.left.and.right") }
+                        NavigationLink { ReleasesView().countlyView("New Releases") } label: { Label("New releases", systemImage: "dot.radiowaves.left.and.right") }
                     }
                     if Shelfarr.shared.configured {
                         Toggle(isOn: Binding(get: { s.notifyShelfarr }, set: { on in
@@ -67,9 +68,9 @@ struct SettingsView: View {
             }
             if show("library", "listening stats", "active library", "resync", "profile", "stats", "health", "missing", "match", "year", "review") {
                 Section("Library") {
-                    NavigationLink { StatsView() } label: { Label("Listening stats", systemImage: "chart.bar") }
-                    NavigationLink { YearInReviewView() } label: { Label("Year in review", systemImage: "sparkles") }
-                    NavigationLink { LibraryHealthView() } label: { Label("Library health", systemImage: "stethoscope") }
+                    NavigationLink { StatsView().countlyView("Stats") } label: { Label("Listening stats", systemImage: "chart.bar") }
+                    NavigationLink { YearInReviewView().countlyView("Year in Review") } label: { Label("Year in review", systemImage: "sparkles") }
+                    NavigationLink { LibraryHealthView().countlyView("Library Health") } label: { Label("Library health", systemImage: "stethoscope") }
                     if library.libraries.count > 1 {
                         Picker(selection: Binding(
                             get: { library.libraryId ?? "" },
@@ -94,7 +95,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(resyncing)
-                    NavigationLink { ProfileView() } label: { Label("Profile", systemImage: "person.crop.circle") }
+                    NavigationLink { ProfileView().countlyView("Profile") } label: { Label("Profile", systemImage: "person.crop.circle") }
                 }
             }
 
@@ -136,7 +137,7 @@ struct SettingsView: View {
                         Text("Resume").tag("resume")
                         Text("Stats").tag("stats")
                     }
-                    NavigationLink { SmartShelvesView() } label: {
+                    NavigationLink { SmartShelvesView().countlyView("Smart Shelves") } label: {
                         LabeledContent("Smart Shelves", value: s.smartShelves.isEmpty ? "None" : "\(s.smartShelves.count)")
                     }
                     ForEach([("continue", "Continue Listening"), ("recent", "Recently Added"),
@@ -291,8 +292,12 @@ struct SettingsView: View {
                 }
             }
 
-            if show("account", "log out", "sign out", "logout", "server", "user") {
+            if show("account", "log out", "sign out", "logout", "server", "user", "analytics", "usage", "crash", "privacy") {
                 Section("Account") {
+                    Toggle(isOn: $s.analyticsEnabled) {
+                        Text("Share anonymous usage")
+                        Text("Usage statistics and crash reports, with no account details or book titles. Helps fix bugs.")
+                    }
                     LabeledContent("Server", value: session.baseURL ?? "—")
                     LabeledContent("User", value: username ?? "—")
                     Button(role: .destructive) { confirmLogout = true } label: {

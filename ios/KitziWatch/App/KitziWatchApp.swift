@@ -36,6 +36,7 @@ struct KitziWatchApp: App {
 
 final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     func applicationDidFinishLaunching() {
+        Countly.shared.start()
         WatchLink.shared.start()
         _ = WatchDownloads.shared
         _ = WatchPlayer.shared

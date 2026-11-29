@@ -15,18 +15,19 @@ private struct KitziDestinations: ViewModifier {
     func body(content: Content) -> some View {
         content
             // A book from any tab's lists (its own zoom when the list has one: ZoomBookLink).
-            .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
-            .navigationDestination(for: String.self) { name in AuthorDetailView(name: name) }
-            .navigationDestination(for: AudibleBook.self) { AudibleBookView(book: $0) }
-            .navigationDestination(for: AudibleGenre.self) { AudibleGenreView(genre: $0) }
-            .navigationDestination(for: AudibleListRoute.self) { AudibleListView(route: $0) }
-            .navigationDestination(for: NarratorRoute.self) { NarratorView(name: $0.name) }
-            .navigationDestination(for: AudibleASIN.self) { AudibleASINView(asin: $0.asin) }
-            .navigationDestination(for: ReleasesRoute.self) { _ in ReleasesView() }
-            .navigationDestination(for: WhatNextRoute.self) { _ in WhatNextView() }
+            .navigationDestination(for: Book.self) { BookDetailView(book: $0).countlyView("Book") }
+            .navigationDestination(for: String.self) { name in AuthorDetailView(name: name).countlyView("Author") }
+            .navigationDestination(for: AudibleBook.self) { AudibleBookView(book: $0).countlyView("Audible Book") }
+            .navigationDestination(for: AudibleGenre.self) { AudibleGenreView(genre: $0).countlyView("Audible Genre") }
+            .navigationDestination(for: AudibleListRoute.self) { AudibleListView(route: $0).countlyView("Audible List") }
+            .navigationDestination(for: NarratorRoute.self) { NarratorView(name: $0.name).countlyView("Narrator") }
+            .navigationDestination(for: AudibleASIN.self) { AudibleASINView(asin: $0.asin).countlyView("Audible Book") }
+            .navigationDestination(for: ReleasesRoute.self) { _ in ReleasesView().countlyView("New Releases") }
+            .navigationDestination(for: WhatNextRoute.self) { _ in WhatNextView().countlyView("What Next") }
             .navigationDestination(for: SeriesRoute.self) { r in
                 BookListView(title: r.name, books: library.series().first { $0.name == r.name }?.books
                     ?? library.books.filter { $0.series == r.name }, series: r.name)
+                .countlyView("Series Books")
             }
     }
 }

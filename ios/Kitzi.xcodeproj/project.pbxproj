@@ -34,6 +34,7 @@
 		438BEA020349E93F5D1D87AC /* DownloadActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00FA8F090CE27F24C9AB6741 /* DownloadActivityAttributes.swift */; };
 		44A50B1BBA2BC8CB1D42B0FD /* DownloadActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00FA8F090CE27F24C9AB6741 /* DownloadActivityAttributes.swift */; };
 		4AAEBFECDE03E13CA03F0AFB /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06C5854B5DC1DFDACA78CC80 /* Intents.swift */; };
+		4BF39F087DB807B551AC0F59 /* Countly.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6CF936E65480247AC7A0355 /* Countly.swift */; };
 		55679214534301ED9EA063F8 /* TogglePlaybackIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70EE19F5EB47ECB624E5988E /* TogglePlaybackIntent.swift */; };
 		56EAD44C5DB685C75FD0F7E0 /* LibraryPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8318A010BEF0ED02A60BE699 /* LibraryPieces.swift */; };
 		578A6DCAF9DDBEAA49A96223 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91943083F646B1418412D70 /* HomeView.swift */; };
@@ -52,6 +53,7 @@
 		7D57B4DC9159AAC864645B72 /* WatchModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DCB33DBEBD7B5195B020780 /* WatchModel.swift */; };
 		7DAAE99566AD7AEFDB9B04D9 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9BC4DADB9655E6359A596EC /* PlayerView.swift */; };
 		7F21AE6687DC79AE745FE170 /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55AD35A145E714954B5AF2E /* Intents.swift */; };
+		82992C19144D7D93A1BDBACC /* Countly.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6CF936E65480247AC7A0355 /* Countly.swift */; };
 		84E5786901AC308F90A50BAD /* Achew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA997A1E9955DBC2F020A59 /* Achew.swift */; };
 		85586B3B6F576BB56B6612E2 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57DFA7606FCFCD1336528F2 /* SettingsView.swift */; };
 		8888E8A7A69E876875B53B6B /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACA4CF87524A94015FDE07E /* API.swift */; };
@@ -229,6 +231,7 @@
 		AE675FA5458E37AE31D8EF91 /* Radar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Radar.swift; sourceTree = "<group>"; };
 		B09076244F132CA075772AC8 /* QueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueView.swift; sourceTree = "<group>"; };
 		B30500DE3FF2BAE76405E0B3 /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
+		B6CF936E65480247AC7A0355 /* Countly.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Countly.swift; sourceTree = "<group>"; };
 		B7A689890CA587095E45AB4C /* Kitzi.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Kitzi.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B9BC4DADB9655E6359A596EC /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		BA068AF3BCFF8330FEF0A045 /* KitziActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KitziActivityBundle.swift; sourceTree = "<group>"; };
@@ -517,6 +520,14 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		A7A8DC86D7874066DD11F94D /* Analytics */ = {
+			isa = PBXGroup;
+			children = (
+				B6CF936E65480247AC7A0355 /* Countly.swift */,
+			);
+			path = Analytics;
+			sourceTree = "<group>";
+		};
 		A962BE5BCD58F17064B135F6 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
@@ -541,6 +552,7 @@
 		CB35096C5B65EA505A75BC89 = {
 			isa = PBXGroup;
 			children = (
+				A7A8DC86D7874066DD11F94D /* Analytics */,
 				5103F7A77B93F223A0C4795F /* Kitzi */,
 				9C26EF757113D3931BD02B30 /* KitziActivity */,
 				00E4B864741C3E469ED848CF /* KitziWatch */,
@@ -771,6 +783,7 @@
 			files = (
 				8F7F294E4056563EAFA2578B /* API.swift in Sources */,
 				12D320EA9BCB6071F1765E5C /* BookView.swift in Sources */,
+				82992C19144D7D93A1BDBACC /* Countly.swift in Sources */,
 				B1E14F1FCF166042BB4D9EA6 /* DebugHooks.swift in Sources */,
 				BDF3F20F26FDE43C97A0C948 /* DownloadsView.swift in Sources */,
 				578A6DCAF9DDBEAA49A96223 /* HomeView.swift in Sources */,
@@ -828,6 +841,7 @@
 				33BB27110FA4E401BC5D3701 /* AuthorsView.swift in Sources */,
 				975699FDCEBAC503DE05FD76 /* BookDetailView.swift in Sources */,
 				F79C3A0437E740B3C1CF6ACB /* Components.swift in Sources */,
+				4BF39F087DB807B551AC0F59 /* Countly.swift in Sources */,
 				EFD2ACB9BA178AFE16F1D2F5 /* CoverCrops.swift in Sources */,
 				44A50B1BBA2BC8CB1D42B0FD /* DownloadActivityAttributes.swift in Sources */,
 				B86422852832FD947D2C1A7C /* Downloads.swift in Sources */,
@@ -1020,7 +1034,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 401;
+				CURRENT_PROJECT_VERSION = 403;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 57L2ULXB7Z;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1041,7 +1055,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 2.0.401;
+				MARKETING_VERSION = 2.0.403;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1160,7 +1174,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 401;
+				CURRENT_PROJECT_VERSION = 403;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 57L2ULXB7Z;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1175,7 +1189,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 2.0.401;
+				MARKETING_VERSION = 2.0.403;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

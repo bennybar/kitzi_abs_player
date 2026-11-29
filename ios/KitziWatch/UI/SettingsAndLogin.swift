@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var cellular = Store.downloadsUseCellular
     @State private var auto = Store.autoDownload
     @State private var limit = Store.storageLimitGB
+    @State private var analytics = Countly.shared.enabled
     @State private var confirmSignOut = false
     @State private var unsynced = false
 
@@ -30,6 +31,12 @@ struct SettingsView: View {
                 .onChange(of: limit) { _, v in Store.storageLimitGB = v }
             } footer: {
                 Text("A book you stream is downloaded too, so it plays offline next time. watchOS often waits until the watch is charging. Nothing past the storage limit is downloaded.")
+            }
+            Section {
+                Toggle("Share Anonymous Usage", isOn: $analytics)
+                    .onChange(of: analytics) { _, v in Countly.shared.setEnabled(v) }
+            } footer: {
+                Text("Usage statistics and crash reports, with no account details or book titles. Helps fix bugs.")
             }
             Section {
                 LabeledContent("Downloads", value: Format.size(downloads.totalBytes))

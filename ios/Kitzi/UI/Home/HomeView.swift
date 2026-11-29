@@ -46,21 +46,24 @@ struct HomeView: View {
             #endif
             }
             .kitziBackground()
+            .countlyView("Library")
+            // The library on screen with books in it, once per launch.
+            .onChange(of: library.books.isEmpty, initial: true) { _, empty in if !empty { Countly.shared.sinceLaunchOnce("library_ready") } }
             .navigationTitle("Library")
             .navigationDestination(for: BookFrom.self) { r in
-                BookDetailView(book: r.book).navigationTransition(.zoom(sourceID: r.source, in: zoom))
+                BookDetailView(book: r.book).countlyView("Book").navigationTransition(.zoom(sourceID: r.source, in: zoom))
             }
             .environment(\.coverZoom, zoom)
-            .navigationDestination(for: FindBookRoute.self) { FindBookView(initialQuery: $0.query) }
-            .navigationDestination(for: AllBooksRoute.self) { AllBooksView(filter: $0.filter) }
+            .navigationDestination(for: FindBookRoute.self) { FindBookView(initialQuery: $0.query).countlyView("Find Book") }
+            .navigationDestination(for: AllBooksRoute.self) { AllBooksView(filter: $0.filter).countlyView("All Books") }
             .navigationDestination(for: BrowseRoute.self) { r in
                 switch r {
                 // (The stack's environment doesn't reach its destinations: without
                 // this, covers there have no source to zoom from.)
-                case .genres: GenresView(path: $path).environment(\.coverZoom, zoom)
-                case .authors: AuthorsView()
-                case .series: SeriesView()
-                case .narrators: NarratorsView()
+                case .genres: GenresView(path: $path).countlyView("Genres").environment(\.coverZoom, zoom)
+                case .authors: AuthorsView().countlyView("Authors")
+                case .series: SeriesView().countlyView("Series")
+                case .narrators: NarratorsView().countlyView("Narrators")
                 }
             }
             #if DEBUG
@@ -154,7 +157,7 @@ struct HomeView: View {
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink { StatsView() } label: { Image(systemName: "chart.bar") }
+                    NavigationLink { StatsView().countlyView("Stats") } label: { Image(systemName: "chart.bar") }
                 }
             }
         }
