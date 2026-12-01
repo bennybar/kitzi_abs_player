@@ -19,7 +19,7 @@ final class LibraryStore {
     @ObservationIgnored private var continueSeriesCache: (books: Int, progress: Int, list: [Book])?
     @ObservationIgnored private var countsCache: (books: Int, progress: Int, counts: [BookFilter: Int])?
     /// For matching Audible books to the library (see `match`): built once per library change.
-    @ObservationIgnored private var matchIndex: (byAsin: [String: Book], byTitle: [String: [Book]])?
+    @ObservationIgnored private var matchIndex: (byAsin: [String: Book], byTitle: [String: [Book]], byHead: [String: [Book]])?
     private(set) var byId: [String: Book] = [:]
     private(set) var progress: [String: Progress] = [:] { didSet { progressVersion &+= 1 } }
     var syncing = false
@@ -719,35 +719,41 @@ final class LibraryStore {
 
 extension LibraryStore {
     /// The library's copy of an Audible book: the same ASIN (the server's match),
-    /// else the same title (ignoring a subtitle, "(Unabridged)", "Book 3"…) by the
-    /// same author. Not a title that merely starts the same: "Foundation" isn't
-    /// "Foundation and Empire".
+    /// else the same title by the same author (see `match(title:authors:)`).
     func match(_ a: AudibleBook) -> Book? {
         let index = matchIndex ?? buildMatchIndex()
         if let b = index.byAsin[a.asin] { return b }
-        let authors = a.authors.map(AudibleRating.norm).filter { !$0.isEmpty }
-        for t in AudibleRating.titleVariants(a.title).map(AudibleRating.norm) {
-            for b in index.byTitle[t] ?? [] {
-                // A book the server matched to another Audible edition is still this one
-                // (same title and author): the ASIN differs between editions.
-                let mine = (b.authors.isEmpty ? [b.author ?? ""] : b.authors).map(AudibleRating.norm).filter { !$0.isEmpty }
-                if authors.isEmpty || mine.isEmpty || mine.contains(where: { m in authors.contains { $0.contains(m) || m.contains($0) } }) {
-                    return b
-                }
-            }
-        }
-        return nil
+        // A book the server matched to another Audible edition is still this one
+        // (same title and author): the ASIN differs between editions.
+        return match(title: a.title, authors: a.authors)
     }
 
-    private func buildMatchIndex() -> (byAsin: [String: Book], byTitle: [String: [Book]]) {
-        var byAsin: [String: Book] = [:], byTitle: [String: [Book]] = [:]
+    /// The library's copy of a book known by title and author: the same title
+    /// (ignoring "(Unabridged)", "Book 3"…, and a subtitle only one side has, see
+    /// `AudibleRating.sameTitle`) by the same author. Not a title that merely starts
+    /// the same: "Foundation" isn't "Foundation and Empire".
+    func match(title: String, authors: [String]) -> Book? {
+        let index = matchIndex ?? buildMatchIndex()
+        let key = AudibleRating.titleKey(title)
+        guard !key.full.isEmpty else { return nil }
+        var candidates = index.byTitle[key.full] ?? []
+        if let head = key.head {
+            candidates += (index.byTitle[head] ?? []).filter { AudibleRating.titleKey($0.title).head == nil }
+        } else {
+            candidates += index.byHead[key.full] ?? []
+        }
+        return candidates.first { AudibleRating.sameAuthor(authors, $0.authors.isEmpty ? [$0.author ?? ""] : $0.authors) }
+    }
+
+    private func buildMatchIndex() -> (byAsin: [String: Book], byTitle: [String: [Book]], byHead: [String: [Book]]) {
+        var byAsin: [String: Book] = [:], byTitle: [String: [Book]] = [:], byHead: [String: [Book]] = [:]
         for b in books {
             if let a = b.asin { byAsin[a] = b }
-            for t in Set(AudibleRating.titleVariants(b.title).map(AudibleRating.norm)) where !t.isEmpty {
-                byTitle[t, default: []].append(b)
-            }
+            let key = AudibleRating.titleKey(b.title)
+            if !key.full.isEmpty { byTitle[key.full, default: []].append(b) }
+            if let head = key.head, !head.isEmpty { byHead[head, default: []].append(b) }
         }
-        let index = (byAsin, byTitle)
+        let index = (byAsin, byTitle, byHead)
         matchIndex = index
         return index
     }

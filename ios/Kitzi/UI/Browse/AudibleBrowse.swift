@@ -26,7 +26,7 @@ struct AudibleReview: Identifiable {
 extension AudibleCatalog {
     /// The most helpful reviews.
     static func reviews(asin: String, count: Int = 5) async throws -> [AudibleReview] {
-        let url = URL(string: "https://api.audible.com/1.0/catalog/products/\(asin)/reviews?num_results=\(count)&sort_by=MostHelpful")!
+        let url = URL(string: "\(base)/products/\(asin)/reviews?num_results=\(count)&sort_by=MostHelpful")!
         return try await get(url, ttl: 86400).objs("customer_reviews").compactMap { r in
             // Reviews carry bits of HTML ("<br />").
             guard let id = r.str("id"), let body = r.str("body").map(BookDetailView.stripHTML), !body.isEmpty else { return nil }
@@ -38,7 +38,7 @@ extension AudibleCatalog {
         }
     }
 
-    private static var genreCache: [String: [AudibleGenre]] = [:]
+    static var genreCache: [String: [AudibleGenre]] = [:]
 
     /// The top-level genres (`parent` nil), or a genre's subgenres.
     static func genres(parent: String? = nil) async throws -> [AudibleGenre] {
@@ -46,10 +46,10 @@ extension AudibleCatalog {
         if let c = genreCache[key] { return c }
         let root: [JSON]
         if let parent {
-            root = try await get(URL(string: "https://api.audible.com/1.0/catalog/categories/\(parent)?categories_num_levels=1")!, ttl: 7 * 86400)
+            root = try await get(URL(string: "\(base)/categories/\(parent)?categories_num_levels=1")!, ttl: 7 * 86400)
                 .obj("category")?.objs("children") ?? []
         } else {
-            root = try await get(URL(string: "https://api.audible.com/1.0/catalog/categories?categories_num_levels=1")!, ttl: 7 * 86400).objs("categories")
+            root = try await get(URL(string: "\(base)/categories?categories_num_levels=1")!, ttl: 7 * 86400).objs("categories")
         }
         let genres = root.compactMap { c -> AudibleGenre? in
             guard let id = c.str("id"), let name = c.str("name") else { return nil }
@@ -68,7 +68,7 @@ extension AudibleCatalog {
     static func bestsellers(_ genre: String) async throws -> [AudibleBook] {
         var books: [AudibleBook] = []
         for page in 0...1 { // Audible counts pages from 0
-            let url = URL(string: "https://api.audible.com/1.0/catalog/products?category_id=\(genre)&products_sort_by=BestSellers&num_results=50&page=\(page)&image_sizes=252,500&response_groups=\(listGroups)")!
+            let url = URL(string: "\(base)/products?category_id=\(genre)&products_sort_by=BestSellers&num_results=50&page=\(page)&image_sizes=252,500&response_groups=\(listGroups)")!
             books += try await get(url, ttl: 6 * 3600).objs("products").compactMap(AudibleBook.init)
         }
         var seen = Set<String>()
@@ -107,7 +107,7 @@ extension AudibleCatalog {
         let want = AudibleRating.norm(name)
         for b in books.prefix(4) {
             guard let asin = await AudibleRating.shared.asin(for: b) else { continue }
-            guard let p = try await get(URL(string: "https://api.audible.com/1.0/catalog/products/\(asin)?response_groups=series,product_attrs")!, ttl: 86400)
+            guard let p = try await get(URL(string: "\(base)/products/\(asin)?response_groups=series,product_attrs")!, ttl: 86400)
                 .obj("product") else { continue }
             let refs = p.objs("series").compactMap { s -> AudibleBook.SeriesRef? in
                 guard let a = s.str("asin"), let t = s.str("title") else { return nil }
@@ -137,23 +137,24 @@ extension AudibleCatalog {
 
     /// Every book of an Audible series, in series order, in `language` if given.
     static func seriesBooks(_ series: AudibleBook.SeriesRef, language: String?) async throws -> [AudibleBook] {
-        let rels = try await get(URL(string: "https://api.audible.com/1.0/catalog/products/\(series.asin)?response_groups=relationships")!, ttl: 86400)
+        let rels = try await get(URL(string: "\(base)/products/\(series.asin)?response_groups=relationships")!, ttl: 86400)
             .obj("product")?.objs("relationships")
             .filter { $0.str("relationship_type") == "series" && $0.str("relationship_to_product") == "child" } ?? []
         let asins = rels.compactMap { $0.str("asin") }
         var found: [AudibleBook] = []
         for start in stride(from: 0, to: asins.count, by: 40) {
             let chunk = asins[start..<min(start + 40, asins.count)].joined(separator: ",")
-            let url = URL(string: "https://api.audible.com/1.0/catalog/products?asins=\(chunk)&image_sizes=252,500&response_groups=\(listGroups)")!
+            let url = URL(string: "\(base)/products?asins=\(chunk)&image_sizes=252,500&response_groups=\(listGroups)")!
             found += try await get(url, ttl: 86400).objs("products").compactMap(AudibleBook.init)
         }
         let lang = language.map { $0.capitalized }
         return found
-            .filter { lang == nil || $0.language == nil || $0.language == lang }
+            .filter { (lang == nil || $0.language == nil || $0.language == lang) && $0.isBook }
             .sorted {
                 let (a, b) = (sequence($0, in: series.asin), sequence($1, in: series.asin))
-                // Editions of the same number: the most-rated first.
-                return a != b ? a < b : $0.ratingCount > $1.ratingCount
+                // Editions of the same number: unabridged, then the most-rated, first.
+                let (x, y) = ($0.format != "Abridged", $1.format != "Abridged")
+                return a != b ? a < b : x != y ? x : $0.ratingCount > $1.ratingCount
             }
     }
 
@@ -259,6 +260,7 @@ struct AudibleGenreView: View {
                             AudibleRow(book: b)
                         }
                     }
+                    .shelfarrActions(b)
                     .listRowBackground(Color.clear)
                 }
             } else if failed {
@@ -272,6 +274,7 @@ struct AudibleGenreView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .kitziBackground()
+        .shelfarrSending()
         .navigationTitle(genre.name)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: list) {
@@ -365,6 +368,8 @@ struct SeriesLadder: View {
     /// Your books Audible puts in this series that the server doesn't.
     @State private var alsoMine: [(book: Book, number: Double?)] = []
     @State private var done = false
+    /// The Audible series' id (a book's number is the one in this series).
+    @State private var seriesAsin: String?
 
     private enum Rung: Identifiable {
         case mine(Book, Double?), missing(AudibleBook, Double?)
@@ -394,6 +399,9 @@ struct SeriesLadder: View {
                       systemImage: missing.isEmpty ? "checkmark.seal" : "books.vertical")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     .listRowSeparator(.hidden)
+                // Box sets left out: they'd bring books that are here.
+                let singles = missing.filter { AudibleCatalog.numbers($0.book.seriesRefs.first { $0.asin == seriesAsin }?.sequence).count <= 1 }
+                ShelfarrBulkRequest(books: singles.map(\.book)).listRowSeparator(.hidden)
             } else if !done {
                 LoadingRow()
             }
@@ -411,9 +419,10 @@ struct SeriesLadder: View {
                                     .padding(.leading, 76)
                             }
                         }
-                        // Out already: straight to Shelfarr from here.
-                        if (b.releaseDay ?? .distantPast) <= Date() { ShelfarrSendButton(book: b, compact: true) }
+                        // Straight to Shelfarr from here (or when it's out, for one coming).
+                        ShelfarrSendButton(book: b, compact: true)
                     }
+                    .shelfarrActions(b)
                 }
             }
         }
@@ -424,6 +433,7 @@ struct SeriesLadder: View {
             if found == nil { found = try? await AudibleCatalog.series(named: series, books: books) }
             guard let found,
                   let all = try? await AudibleCatalog.seriesBooks(found.ref, language: found.language) else { return }
+            seriesAsin = found.ref.asin
             // Yours that the server doesn't list in this series (Audible does).
             let listed = Set(books.map(\.id))
             var extra: [(book: Book, number: Double?)] = []
@@ -454,7 +464,7 @@ struct SeriesLadder: View {
 
     /// "Book 4 · Not in your library", or "Books 1-3 · Coming 12 Mar 2027".
     private func line(_ b: AudibleBook) -> String {
-        let n = b.seriesRefs.compactMap(\.sequence).first.map { $0.contains("-") ? "Books \($0)" : "Book \($0)" }
+        let n = b.seriesRefs.first { $0.asin == seriesAsin }?.sequence.map { $0.contains("-") ? "Books \($0)" : "Book \($0)" }
         var status = "Not in your library"
         if let d = b.releaseDay, d > Date() { status = "Coming \(d.formatted(date: .abbreviated, time: .omitted))" }
         return [n, status].compactMap { $0 }.joined(separator: " · ")
@@ -544,6 +554,7 @@ struct AudibleListView: View {
                             }
                         }
                     }
+                    .shelfarrActions(b)
                     .listRowBackground(Color.clear)
                 }
             } else if failed {
@@ -557,6 +568,7 @@ struct AudibleListView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .kitziBackground()
+        .shelfarrSending()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -704,7 +716,7 @@ struct SeriesStripCard: View {
         let coming = slots.filter { if case .missing(let b, _) = $0 { (b.releaseDay ?? .distantPast) > Date() } else { false } }.count
         let missing = slots.count - mine - coming
         let nextMissing = slots.first { slot in
-            if case .missing(let b, let n) = slot { n > s.number && (b.releaseDay ?? .distantPast) <= Date() } else { false }
+            if case .missing(_, let n) = slot { n > s.number } else { false }
         }
         return VStack(alignment: .leading, spacing: 12) {
             NavigationLink(value: SeriesRoute(name: s.name, ref: book.series == nil ? s.ref : nil, language: s.language)) {
@@ -738,6 +750,7 @@ struct SeriesStripCard: View {
                     ShelfarrSendButton(book: next, compact: true)
                 }
             }
+            ShelfarrBulkRequest(books: slots.compactMap { if case .missing(let b, _) = $0 { b } else { nil } })
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -848,13 +861,15 @@ struct BecauseYouFinishedRow: View {
                         return [w - medium - small - 16, medium, small]
                     },
                     onTap: { open($0) },
-                    label: { $0.title }
+                    label: { $0.title },
+                    audibleMenu: { $0 }
                 ) { s, fullness in
                     AudibleCarouselCover(book: s, inLibrary: false, fullness: fullness)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .shelfarrSending()
         // Its own gap below, only when there's something (Home stacks it with
         // the next section with no spacing, so an empty one leaves no double gap).
         .padding(.bottom, finished != nil && !similar.isEmpty ? 26 : 0)

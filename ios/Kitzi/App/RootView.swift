@@ -49,6 +49,12 @@ struct MainView: View {
         #endif
         return "books"
     }()
+    #if DEBUG
+    /// Test hook (simulator screenshots): KITZI_TAB=shelfarr shows the tab.
+    private static let testShelfarrTab = ProcessInfo.processInfo.environment["KITZI_TAB"] == "shelfarr"
+    #else
+    private static let testShelfarrTab = false
+    #endif
 
     var body: some View {
         TabView(selection: $tab) {
@@ -62,7 +68,7 @@ struct MainView: View {
             if settings.showQueueTab {
                 Tab("Queue", systemImage: "list.bullet", value: "queue") { NavigationStack { QueueView().countlyView("Queue").kitziDestinations() } }
             }
-            if settings.showShelfarrTab && Shelfarr.shared.configured {
+            if (settings.showShelfarrTab || Self.testShelfarrTab) && Shelfarr.shared.configured {
                 Tab("Shelfarr", systemImage: "tray.and.arrow.down", value: "shelfarr") { NavigationStack { ShelfarrView().countlyView("Shelfarr").kitziDestinations() } }
             }
             Tab("Downloads", systemImage: "arrow.down.circle", value: "downloads") { NavigationStack { DownloadsView().countlyView("Downloads").kitziDestinations() } }
@@ -107,6 +113,11 @@ struct MainView: View {
         // A notification tapped while the player is up: the player makes way.
         .onChange(of: NotificationRoute.shared.pending) { _, p in if p != nil, showPlayer { showPlayer = false } }
         .task {
+            // Audible's saved answers older than two weeks go (at most once a day).
+            if Date().timeIntervalSince1970 - (Store.double("audible_pruned_at") ?? 0) > 86400 {
+                Store.set(Date().timeIntervalSince1970, "audible_pruned_at")
+                AudibleCatalog.prune(olderThan: 14 * 86400)
+            }
             #if DEBUG
             // Test hook (simulator screenshots): KITZI_TEST_OPEN=player plays the first
             // Continue Listening book and opens the player.
@@ -131,6 +142,8 @@ struct MainView: View {
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "radartest" { await RadarTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "effectstest" { await EffectsTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "seriestest" { await SeriesTests.run(); return }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "shelfarrtest" { await ShelfarrTests.run(); return }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "audibletest" { await AudibleTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "radarnotify" { await RadarTests.notify(); return }
             // KITZI_TEST_OPEN=coldresume: let the launch auto-load the last book, wait
             // 25 s (the test moves it on the server), then resume 8 s and pause.
@@ -202,6 +215,10 @@ struct MainView: View {
                         if let b = Self.libraryBook(title: title, author: author) { BookDetailView(book: b) }
                         else { ContentUnavailableView("Not in your library yet", systemImage: "books.vertical",
                                                       description: Text("\(title) hasn't reached the library yet. Pull to refresh in a moment.")) }
+                    case .shelfarr(let id):
+                        if let r = Shelfarr.shared.requests.first(where: { $0.id == id }) { ShelfarrRequestView(request: r) }
+                        else if Shelfarr.shared.refreshedAt != nil { ContentUnavailableView("Request not found", systemImage: "tray") }
+                        else { ProgressView().task { try? await Shelfarr.shared.refresh() } }
                     }
                 }
                 .kitziDestinations()
@@ -385,6 +402,6 @@ struct RouteBox: Identifiable {
 extension MainView {
     /// The library's copy of a book known by title and author (a Shelfarr arrival).
     static func libraryBook(title: String, author: String?) -> Book? {
-        LibraryStore.shared.matching(title: title, author: author)
+        LibraryStore.shared.match(title: title, authors: author.map { [$0] } ?? [])
     }
 }

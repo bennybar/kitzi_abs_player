@@ -356,6 +356,7 @@ struct BookListView: View {
         .listStyle(.plain)
         .environment(\.coverZoom, zoom)
         .kitziBackground()
+        .shelfarrSending()
         .navigationTitle(title)
     }
 }

@@ -24,10 +24,17 @@ struct ShelfarrRequest: Identifiable {
     let requestedBy: String?
     let createdVia: String?
     let externalSource: String?
+    /// The title as compared with Audible's (`AudibleRating.titleKey`), worked out once.
+    let fullTitle: String
 
     var isCompleted: Bool { status == "completed" }
     /// Still moving on the server: worth checking again soon.
     var isWorking: Bool { ["pending", "searching", "downloading", "processing"].contains(status) }
+    /// Failed, or nothing found: worth requesting again, and not "already requested".
+    var isFailed: Bool { status == "failed" || status == "not_found" }
+    /// Stopped short of the library: worth a notification.
+    static let stuckStatuses: Set = ["failed", "not_found", "awaiting_purchase"]
+    var isStuck: Bool { Self.stuckStatuses.contains(status) }
 
     var statusLabel: String {
         switch status {
@@ -94,8 +101,36 @@ final class Shelfarr {
     private(set) var username: String?
     private(set) var password: String?
     private(set) var requests: [ShelfarrRequest] = []
+    /// When `requests` last came from the server.
+    private(set) var refreshedAt: Date?
+    @ObservationIgnored private var askedAt = Date.distantPast
     /// Holds the website's login cookie, for deleting (see `delete`).
     private var web = URLSession(configuration: .ephemeral)
+
+    /// A request Kitzi sent for an Audible book (kept by its ASIN): which request it
+    /// became, and the book. This server's, so not in the settings backup.
+    struct Sent: Codable {
+        var requestId: Int?
+        var workId: String
+        var title: String
+        var author: String?
+    }
+    private var sent: [String: Sent] {
+        didSet { Store.set(try? JSONEncoder().encode(sent), "shelfarr_sent") }
+    }
+
+    /// An upcoming Audible book to request once it's out ("Request When Released").
+    struct OnRelease: Codable, Identifiable {
+        var asin: String
+        var title: String
+        var author: String?
+        var cover: URL?
+        var release: Date
+        var id: String { asin }
+    }
+    private(set) var onRelease: [OnRelease] {
+        didSet { Store.set(try? JSONEncoder().encode(onRelease), "shelfarr_on_release") }
+    }
 
     var configured: Bool { baseURL != nil && token != nil }
 
@@ -104,6 +139,23 @@ final class Shelfarr {
         token = Keychain.get("shelfarr_token")
         username = Keychain.get("shelfarr_username")
         password = Keychain.get("shelfarr_password")
+        sent = Store.d.data(forKey: "shelfarr_sent").flatMap { try? JSONDecoder().decode([String: Sent].self, from: $0) } ?? [:]
+        onRelease = Store.d.data(forKey: "shelfarr_on_release").flatMap { try? JSONDecoder().decode([OnRelease].self, from: $0) } ?? []
+        #if DEBUG
+        // Test hook (simulator screenshots): a Shelfarr that can't be reached (nothing
+        // is ever sent), with requests "Title|Author|status;…".
+        if let fake = ProcessInfo.processInfo.environment["KITZI_TEST_SHELFARR"] {
+            baseURL = "https://shelfarr.invalid"
+            token = "test"
+            requests = fake.split(separator: ";").enumerated().map { i, r in
+                let f = r.split(separator: "|").map(String.init)
+                return ShelfarrRequest(id: 9000 + i, status: f[2], title: f[0], author: f[1], bookType: "audiobook", workId: "test:\(i)",
+                                       issue: nil, createdMs: nil, updatedMs: nil, requestedBy: nil, createdVia: "api",
+                                       externalSource: "kitzi", fullTitle: AudibleRating.titleKey(f[0]).full)
+            }
+            askedAt = .distantFuture
+        }
+        #endif
     }
 
     /// Checks the address and token (and the login, if given) against the server,
@@ -121,6 +173,7 @@ final class Shelfarr {
         if hasLogin, try await !webLogin(base: base, username: username, password: password) {
             throw Failure(message: "Shelfarr rejected the username or password.")
         }
+        if base != baseURL { sent = [:] }
         baseURL = base
         self.token = token
         Keychain.set(base, "shelfarr_url")
@@ -132,6 +185,9 @@ final class Shelfarr {
         baseURL = nil
         token = nil
         requests = []
+        refreshedAt = nil
+        sent = [:]
+        onRelease = []
         web = URLSession(configuration: .ephemeral)
         Keychain.set(nil, "shelfarr_url")
         Keychain.set(nil, "shelfarr_token")
@@ -157,15 +213,46 @@ final class Shelfarr {
     }
 
     func refresh() async throws {
-        let answer = try await call("/api/v1/requests?limit=100")
+        askedAt = Date()
+        // The answer has no paging fields to follow, so one big page.
+        let answer = try await call("/api/v1/requests?limit=500")
         requests = ((answer as? JSON)?.objs("requests") ?? []).compactMap { r in
             guard let id = r.int("id"), let status = r.str("status"), let book = r.obj("book"), let title = book.str("title") else { return nil }
             return ShelfarrRequest(id: id, status: status, title: title, author: book.str("author"), bookType: book.str("book_type"),
                                    workId: book.str("work_id"), issue: r.str("issue_description"),
                                    createdMs: r.epochMs("created_at"), updatedMs: r.epochMs("updated_at"),
                                    requestedBy: r.obj("user")?.str("username"),
-                                   createdVia: r.obj("request")?.str("created_via"), externalSource: r.obj("request")?.str("external_source"))
+                                   createdVia: r.obj("request")?.str("created_via"), externalSource: r.obj("request")?.str("external_source"),
+                                   fullTitle: AudibleRating.titleKey(title).full)
         }
+        refreshedAt = Date()
+    }
+
+    /// A refresh, unless there was one in the last minute (however many cards ask).
+    func refreshIfStale() async {
+        guard configured, Date().timeIntervalSince(askedAt) > 60 else { return }
+        try? await refresh()
+    }
+
+    /// The request for an Audible book, failed ones included (see `request(for:in:sent:)`).
+    func request(for book: AudibleBook) -> ShelfarrRequest? { Self.request(for: book, in: requests, sent: sent[book.asin]) }
+
+    /// Of a series' missing books, the ones to request all at once: out already,
+    /// and not requested (or the request failed).
+    func requestable(_ books: [AudibleBook]) -> [AudibleBook] {
+        guard configured else { return [] }
+        return books.filter { ($0.releaseDay ?? .distantPast) <= Date() && request(for: $0).map(\.isFailed) != false }
+    }
+
+    /// The one Kitzi sent for the book, else the newest audiobook request with the same
+    /// full title by the same author.
+    static func request(for book: AudibleBook, in requests: [ShelfarrRequest], sent: Sent?) -> ShelfarrRequest? {
+        if let sent, let r = requests.filter({ $0.id == sent.requestId || $0.workId == sent.workId }).max(by: { $0.id < $1.id }) {
+            return r
+        }
+        let full = AudibleRating.titleKey(book.title).full
+        return requests.filter { $0.bookType != "ebook" && $0.fullTitle == full && AudibleRating.sameAuthor($0.author.map { [$0] } ?? [], book.authors) }
+            .max { $0.id < $1.id }
     }
 
     /// Nil if Open Library doesn't have the book or can't be reached.
@@ -196,14 +283,100 @@ final class Shelfarr {
         return JSONUtil.parse(data) as? JSON
     }
 
-    /// Starts a real search and download on the server.
-    func request(_ book: ShelfarrBook) async throws {
+    /// 2 for the same title, 1 for the same author (named on both).
+    static func score(_ m: ShelfarrBook, _ book: AudibleBook) -> Int {
+        (AudibleRating.sameTitle(m.title, book.title) ? 2 : 0)
+            + (m.author.map { !book.authors.isEmpty && AudibleRating.sameAuthor([$0], book.authors) } == true ? 1 : 0)
+    }
+
+    /// Shelfarr's results, the likeliest first (same title, then same author), and the
+    /// one that surely is the book: the only result with its title and author.
+    static func ranked(_ found: [ShelfarrBook], for book: AudibleBook) -> (results: [ShelfarrBook], exact: ShelfarrBook?) {
+        let fits = found.filter { score($0, book) == 3 }
+        return (found.sorted { score($0, book) > score($1, book) }, fits.count == 1 ? fits[0] : nil)
+    }
+
+    /// Searches Shelfarr for an Audible book: title and author, the title without its
+    /// subtitle and author, then the title alone, until something is found.
+    func find(_ book: AudibleBook) async throws -> (results: [ShelfarrBook], exact: ShelfarrBook?) {
+        let variants = AudibleRating.titleVariants(book.title)
+        let title = variants.first ?? book.title
+        let author = book.authors.first
+        let queries = [author.map { "\(title) \($0)" }, variants.count > 1 ? author.map { "\(variants[1]) \($0)" } : nil, title].compactMap { $0 }
+        var found: [ShelfarrBook] = [], tried = Set<String>()
+        for q in queries where found.isEmpty && tried.insert(q).inserted { found = try await search(q) }
+        return Self.ranked(found, for: book)
+    }
+
+    enum SendResult { case sent, choose([ShelfarrBook]), notFound }
+
+    /// Requests the book only when Shelfarr surely has it (see `ranked`); else the
+    /// results to choose from. Throws when Shelfarr can't be reached.
+    func sendIfExact(_ book: AudibleBook) async throws -> SendResult {
+        let found = try await find(book)
+        if let m = found.exact {
+            try await request(m, asin: book.asin)
+            return .sent
+        }
+        return found.results.isEmpty ? .notFound : .choose(found.results)
+    }
+
+    // MARK: request when released
+
+    func onRelease(_ asin: String) -> OnRelease? { onRelease.first { $0.asin == asin } }
+
+    func requestOnRelease(_ book: AudibleBook) {
+        guard let day = book.releaseDay, onRelease(book.asin) == nil else { return }
+        onRelease.append(OnRelease(asin: book.asin, title: book.title, author: book.author, cover: book.thumbURL, release: day))
+    }
+
+    func cancelOnRelease(_ asin: String) { onRelease.removeAll { $0.asin == asin } }
+
+    /// The books waiting for release that are out now: requested when Shelfarr surely
+    /// has them, else a notification to pick one (it opens the book's Audible page).
+    /// One that can't be checked now (Audible or Shelfarr unreachable) waits for the next time.
+    func sendReleased() async {
+        for w in onRelease where w.release <= Date() {
+            guard let book = try? await AudibleCatalog.product(w.asin) else { continue }
+            if let day = book.releaseDay, day > Date() {
+                // Moved to a later date: it waits for that.
+                if let i = onRelease.firstIndex(where: { $0.asin == w.asin }) { onRelease[i].release = day }
+                continue
+            }
+            if LibraryStore.shared.match(book) != nil || request(for: book).map(\.isFailed) == false {
+                cancelOnRelease(w.asin)
+                continue
+            }
+            guard let outcome = try? await sendIfExact(book) else { continue }
+            cancelOnRelease(w.asin)
+            #if DEBUG
+            print("KITZITEST onrelease \(book.title) \(outcome)")
+            #endif
+            switch outcome {
+            case .sent: break
+            case .choose: await Notifier.readyToRequest(book, found: true)
+            case .notFound: await Notifier.readyToRequest(book, found: false)
+            }
+        }
+    }
+
+    /// Starts a real search and download on the server. `asin`: the Audible book it's for.
+    func request(_ book: ShelfarrBook, asin: String? = nil) async throws {
         var body: JSON = ["work_id": book.workId, "book_type": "audiobook", "title": book.title, "external_source": "kitzi"]
         body["author"] = book.author
         body["year"] = book.year
         body["cover_url"] = book.coverURL?.absoluteString
         _ = try await call("/api/v1/requests", method: "POST", body: body)
-        try await refresh()
+        try? await refresh()
+        let made = requests.filter { $0.workId == book.workId }.max { $0.id < $1.id }
+        if let asin { sent[asin] = Sent(requestId: made?.id, workId: book.workId, title: book.title, author: book.author) }
+        // Its first status, so the radar sees it change (to "Ready to listen") even
+        // when it's done before the next check.
+        if let made {
+            var statuses = (Store.d.dictionary(forKey: "shelfarr_statuses") as? [String: String]) ?? [:]
+            statuses[String(made.id)] = made.status
+            Store.set(statuses, "shelfarr_statuses")
+        }
     }
 
     /// Removes the request from Shelfarr. Library files are kept. The API can only

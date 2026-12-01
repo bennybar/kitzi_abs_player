@@ -26,7 +26,7 @@ struct SettingsView: View {
         "ui_seek_forward_seconds", "shake_extends_sleep", "playback_speed",
         "ui_queue_tab_enabled", "ui_shelfarr_tab", "ui_achew_enabled", "ui_carousel_off", "ui_authors_list",
         "ui_next_in_series", "ui_full_screen_player", "ui_home_top", "ui_home_gradient", "ui_smart_shelves",
-        "analytics_enabled",
+        "analytics_enabled", "audible_store",
     ]
     private let seekOptions = [5, 10, 15, 30, 45, 60, 90]
 
@@ -127,7 +127,7 @@ struct SettingsView: View {
             }
 
             if show("appearance", "series", "author", "shelves", "home", "play button", "shape", "gradient", "chapter",
-                    "audible", "rating", "similar", "enjoyed", "missing", "series", "reviews", "finished", "because", "grid", "theme", "dark", "light", "carousel", "next in series", "full screen", "player",
+                    "audible", "store", "country", "rating", "similar", "enjoyed", "missing", "series", "reviews", "finished", "because", "grid", "theme", "dark", "light", "carousel", "next in series", "full screen", "player",
                     "top", "resume", "stats", "gradient", "background") {
                 // One choice per Home shelf: carousel, plain row of covers, or (Next in
                 // Series) not shown at all.
@@ -187,6 +187,12 @@ struct SettingsView: View {
                     Toggle(isOn: $s.audibleLink) {
                         Text("Tap ratings to open Audible")
                         Text("Open the book's Audible page when you tap its star rating")
+                    }
+                    Picker(selection: $s.audibleStore) {
+                        ForEach(AudibleCatalog.stores, id: \.id) { Text($0.name).tag($0.id) }
+                    } label: {
+                        Text("Audible store")
+                        Text("Where ratings, reviews, series and Find Book come from")
                     }
                     Toggle(isOn: $s.similarBooks) {
                         Text("Listeners also enjoyed")
@@ -389,6 +395,8 @@ struct SettingsView: View {
         }
         var applied = 0
         for k in Self.backupKeys { if let v = dict[k] { Store.d.set(v, forKey: k); applied += 1 } }
+        // Now, so another store's cached answers go too.
+        if let store = dict["audible_store"] as? String { settings.audibleStore = store }
         Toast.show(applied > 0 ? "Restart Kitzi to apply all settings" : "No settings found in that file")
     }
 }

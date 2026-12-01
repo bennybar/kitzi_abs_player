@@ -59,8 +59,12 @@ final class SeriesSweep {
         var undone = false
         /// The sweep it was part of (Undo All for that sweep).
         var sweep: UUID?
+        /// An Audible id saved to the book (Library Health's Match) instead of
+        /// series, and the Audible book's title.
+        var asin: String?
+        var match: String?
         var line: String {
-            let what = SeriesSync.Change.summary(before, after)
+            let what = asin.map { "Audible match: \(match ?? $0) (\($0))" } ?? SeriesSync.Change.summary(before, after)
             let when = at.formatted(date: .abbreviated, time: .shortened)
             return "\(when)  \(title): \(what.isEmpty ? "no change" : what)\(error.map { "  ✗ \($0)" } ?? "")\(undone ? "  (undone)" : "")"
         }
@@ -262,15 +266,28 @@ final class SeriesSweep {
         phase = .idle
     }
 
-    /// Puts a logged book's series back as they were. Nil, or why it couldn't.
+    /// Logs an Audible id saved to a book (or not: `error`). `run`: a Fix All's.
+    func logMatch(_ book: Book, asin: String, match: String, error: String?, run: UUID?) {
+        log.append(LogEntry(at: Date(), bookId: book.id, title: book.title, before: [], after: [], error: error, sweep: run, asin: asin, match: match))
+        saveLog()
+    }
+
+    /// Puts a logged book's series (or Audible id) back as they were. Nil, or why it couldn't.
     func undo(_ entry: LogEntry) async -> String? {
-        let r = await SeriesSync.save(entry.bookId) { _ in entry.before }
-        if r.error == nil, let i = log.firstIndex(where: { $0.id == entry.id }) {
+        let error: String?
+        if entry.asin != nil {
+            // Saved only where there was none: back to none, and the match not used again.
+            error = await API.shared.setAsin(entry.bookId, "") ? nil : "Couldn't undo the Audible match for \(entry.title)."
+            if error == nil { AudibleRating.shared.reject(entry.bookId) }
+        } else {
+            error = await SeriesSync.save(entry.bookId) { _ in entry.before }.error
+        }
+        if error == nil, let i = log.firstIndex(where: { $0.id == entry.id }) {
             log[i].undone = true
             saveLog()
             await LibraryStore.shared.refreshNewest()
         }
-        return r.error
+        return error
     }
 
     /// Undoes every change of one sweep (newest first). How many couldn't be undone.

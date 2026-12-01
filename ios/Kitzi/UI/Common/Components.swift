@@ -195,7 +195,7 @@ struct StarsView: View {
             Color.clear.frame(width: 1, height: 1)
             if let r = r0 {
                 Button {
-                    if settings.audibleLink, let u = URL(string: "https://www.audible.com/pd/\(r.asin)") { UIApplication.shared.open(u) }
+                    if settings.audibleLink, let u = URL(string: "https://www.audible.\(AudibleCatalog.domain(settings.audibleStore))/pd/\(r.asin)") { UIApplication.shared.open(u) }
                 } label: {
                     HStack(spacing: 4) {
                         ForEach(0..<5) { i in

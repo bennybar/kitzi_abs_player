@@ -318,7 +318,7 @@ final class API {
     /// Audible's chapters for an ASIN, through the server (it asks Audnexus, as its
     /// own "Lookup" does): (title, start seconds) and Audible's running time.
     func audibleChapters(asin: String) async -> (chapters: [Chapter], runtimeSec: Double?)? {
-        guard let (code, data) = try? await send("/api/search/chapters?asin=\(asin)&region=us"), code == 200,
+        guard let (code, data) = try? await send("/api/search/chapters?asin=\(asin)&region=\(Store.string("audible_store") ?? "us")"), code == 200,
               let o = JSONUtil.parse(data) as? JSON else { return nil }
         let chapters = o.objs("chapters").compactMap { c -> Chapter? in
             guard let ms = c.num("startOffsetMs") else { return nil }
@@ -348,6 +348,11 @@ final class API {
     func saveAsinIfMissing(_ itemId: String, _ asin: String) async -> Bool {
         guard let item = try? await item(itemId) else { return false }
         if let existing = item.obj("media")?.obj("metadata")?.str("asin"), !existing.isEmpty { return false }
+        return await setAsin(itemId, asin)
+    }
+
+    /// Sets the book's ASIN ("" clears it).
+    func setAsin(_ itemId: String, _ asin: String) async -> Bool {
         guard let (code, _) = try? await send("/api/items/\(itemId)/media", method: "PATCH", body: ["metadata": ["asin": asin]]) else { return false }
         return (200..<300).contains(code)
     }

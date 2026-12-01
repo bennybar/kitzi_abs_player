@@ -161,3 +161,286 @@ enum SeriesTests {
     }
 }
 #endif
+
+#if DEBUG
+/// Shelfarr's matching and notification rules (KITZI_TEST_OPEN=shelfarrtest): pure
+/// checks, and the library's own matching. Nothing is sent to Shelfarr or the server.
+enum ShelfarrTests {
+    static func check(_ name: String, _ ok: Bool) { print("KITZITEST shelfarr \(name) ok=\(ok)") }
+
+    static func request(_ id: Int, _ status: String, _ title: String, _ author: String?, work: String = "w", type: String = "audiobook",
+                        created: Int64 = 0) -> ShelfarrRequest {
+        ShelfarrRequest(id: id, status: status, title: title, author: author, bookType: type, workId: work, issue: nil,
+                        createdMs: created, updatedMs: nil, requestedBy: nil, createdVia: "api", externalSource: "kitzi",
+                        fullTitle: AudibleRating.titleKey(title).full)
+    }
+
+    static func audible(_ title: String, _ author: String) -> AudibleBook {
+        AudibleBook(["asin": "B000TEST", "title": title, "authors": [["name": author]]])!
+    }
+
+    static func run() async {
+        // Titles and authors.
+        let same = { (a: String, aa: String, b: String, ba: String) in
+            AudibleRating.sameTitle(a, b) && AudibleRating.sameAuthor([aa], [ba])
+        }
+        check("mistborn", !same("Mistborn: Secret History", "Brandon Sanderson", "Mistborn: The Final Empire", "Brandon Sanderson"))
+        check("dune", !same("Dune", "Frank Herbert", "Dune: House Atreides", "Brian Herbert, Kevin J. Anderson"))
+        check("martian", same("The Martian", "Andy Weir", "The Martian: A Novel", "Andy Weir"))
+        check("foundation box", !same("Foundation: The Complete Trilogy", "Isaac Asimov", "Foundation", "Isaac Asimov"))
+        check("foundation empire", !same("Foundation", "Isaac Asimov", "Foundation and Empire", "Isaac Asimov"))
+        check("unabridged", same("Project Hail Mary (Unabridged)", "Andy Weir", "Project Hail Mary", "Andy Weir"))
+        check("book n", same("Infinite Book 2 - Infinite2", "Brian Hodge", "Infinite", "Brian Hodge"))
+        check("narrator as author", same("World War Z: An Oral History of the Zombie War", "Max Brooks, Alan Alda", "World War Z", "Max Brooks"))
+
+        // Which request is an Audible book's.
+        let saga = [request(1, "pending", "Mistborn: Secret History", "Brandon Sanderson")]
+        check("request other subtitle", Shelfarr.request(for: audible("Mistborn", "Brandon Sanderson"), in: saga, sent: nil) == nil)
+        check("request other author", Shelfarr.request(for: audible("Dune", "Frank Herbert"),
+                                                       in: [request(2, "pending", "Dune", "Brian Herbert")], sent: nil) == nil)
+        check("request same", Shelfarr.request(for: audible("Dune", "Frank Herbert"),
+                                               in: [request(3, "downloading", "Dune", "Frank Herbert")], sent: nil)?.id == 3)
+        check("request ebook", Shelfarr.request(for: audible("Dune", "Frank Herbert"),
+                                                in: [request(4, "pending", "Dune", "Frank Herbert", type: "ebook")], sent: nil) == nil)
+        let failed = Shelfarr.request(for: audible("Dune", "Frank Herbert"), in: [request(5, "not_found", "Dune", "Frank Herbert")], sent: nil)
+        check("request failed", failed?.id == 5 && failed?.isFailed == true)
+        check("request newest", Shelfarr.request(for: audible("Dune", "Frank Herbert"),
+                                                 in: [request(6, "failed", "Dune", "Frank Herbert"), request(7, "pending", "Dune", "Frank Herbert")],
+                                                 sent: nil)?.id == 7)
+        let sent = Shelfarr.Sent(requestId: 9, workId: "ol:9", title: "Der Wüstenplanet", author: "Frank Herbert")
+        check("request sent", Shelfarr.request(for: audible("Dune", "Frank Herbert"),
+                                               in: [request(8, "pending", "Dune", "Frank Herbert"), request(9, "pending", "Der Wüstenplanet", "Frank Herbert", work: "ol:9")],
+                                               sent: sent)?.id == 9)
+
+        // Send: the one result with the title and author is sent; else a pick, likeliest first.
+        let dune = audible("Dune", "Frank Herbert")
+        let found = [ShelfarrBook(workId: "a", title: "Dune Messiah", author: "Frank Herbert", year: nil, coverURL: nil),
+                     ShelfarrBook(workId: "b", title: "Dune", author: "Frank Herbert", year: nil, coverURL: nil),
+                     ShelfarrBook(workId: "c", title: "Dune", author: "Brian Herbert", year: nil, coverURL: nil)]
+        check("ranked exact", Shelfarr.ranked(found, for: dune).exact?.workId == "b")
+        check("ranked order", Shelfarr.ranked(found, for: dune).results.map(\.workId) == ["b", "c", "a"])
+        check("ranked two fits", Shelfarr.ranked(found + [ShelfarrBook(workId: "d", title: "Dune (Unabridged)", author: "Frank Herbert", year: nil, coverURL: nil)],
+                                                 for: dune).exact == nil)
+        check("ranked none", Shelfarr.ranked([], for: dune).exact == nil)
+        // A radar find as an Audible book.
+        let f = Radar.Find(asin: "B0FIND", title: "Leviathan Falls", author: "James S. A. Corey, Someone Else", cover: "https://x/c.jpg",
+                           releaseDate: "2030-01-02", reason: "r", foundAt: 0)
+        check("find as book", f.book.asin == "B0FIND" && f.book.authors == ["James S. A. Corey", "Someone Else"]
+              && f.book.releaseDay != nil && f.book.thumbURL?.absoluteString == "https://x/c.jpg")
+
+        // Request when released: kept (and saved) until cancelled.
+        let shelfarr = Shelfarr.shared
+        shelfarr.requestOnRelease(f.book)
+        shelfarr.requestOnRelease(f.book)
+        let saved = Store.d.data(forKey: "shelfarr_on_release").map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check("on release kept", shelfarr.onRelease.filter { $0.asin == "B0FIND" }.count == 1 && saved.contains("B0FIND"))
+        shelfarr.cancelOnRelease("B0FIND")
+        check("on release cancelled", shelfarr.onRelease(f.book.asin) == nil)
+        // Out now, but Shelfarr can't be reached here: it waits for the next time
+        // (unless it's in the library: then it's done).
+        for _ in 0..<40 where LibraryStore.shared.books.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        let out = Radar.Find(asin: "B08GHCSRKH", title: "Titan Sinking", author: "James Dixon", cover: nil, releaseDate: "2020-08-24", reason: "r", foundAt: 0)
+        shelfarr.requestOnRelease(out.book)
+        await shelfarr.sendReleased()
+        let inLibrary = (try? await AudibleCatalog.product("B08GHCSRKH")).flatMap { LibraryStore.shared.match($0) } != nil
+        print("KITZITEST shelfarr on release inLibrary=\(inLibrary) kept=\(shelfarr.onRelease("B08GHCSRKH") != nil)")
+        check("on release unreachable kept", inLibrary ? shelfarr.onRelease("B08GHCSRKH") == nil : shelfarr.onRelease("B08GHCSRKH") != nil)
+        shelfarr.cancelOnRelease("B08GHCSRKH")
+        if let other = try? await AudibleCatalog.search("Middlemarch").first(where: { LibraryStore.shared.match($0) == nil && ($0.releaseDay ?? .distantFuture) < Date() }) {
+            shelfarr.requestOnRelease(other)
+            await shelfarr.sendReleased()
+            check("on release not in library kept", shelfarr.onRelease(other.asin) != nil)
+            shelfarr.cancelOnRelease(other.asin)
+        }
+        // All missing: out, and not requested (a failed request counts as not).
+        if shelfarr.configured {
+            let books = [audible("Dune", "Frank Herbert"), audible("Emma", "Jane Austen"), audible("Ubik", "Philip K. Dick"),
+                         AudibleBook(["asin": "B0UP", "title": "Later", "authors": [["name": "X"]], "release_date": "2099-01-01"])!]
+            print("KITZITEST shelfarr requestable \(shelfarr.requestable(books).map(\.title)) requests=\(shelfarr.requests.map { "\($0.title):\($0.status)" })")
+        }
+
+        // Notifications.
+        let since: Int64 = 1_000_000
+        let c1 = Radar.shelfarrChanges([request(10, "completed", "A", nil, created: since + 5)], before: [:], sinceMs: since)
+        check("arrived between checks", c1.arrived.map(\.id) == [10])
+        let c2 = Radar.shelfarrChanges([request(11, "completed", "A", nil, created: since - 5)], before: [:], sinceMs: since)
+        check("old unseen not news", c2.arrived.isEmpty && c2.stuck.isEmpty)
+        let c3 = Radar.shelfarrChanges([request(12, "completed", "A", nil, created: 5)], before: [:], sinceMs: 0)
+        check("first check quiet", c3.arrived.isEmpty)
+        let c4 = Radar.shelfarrChanges([request(13, "completed", "A", nil), request(14, "not_found", "B", nil),
+                                        request(15, "failed", "C", nil), request(16, "awaiting_purchase", "D", nil), request(17, "pending", "E", nil)],
+                                       before: ["13": "pending", "14": "searching", "15": "not_found", "16": "searching", "17": "pending"], sinceMs: since)
+        check("changes", c4.arrived.map(\.id) == [13] && c4.stuck.map(\.id) == [14, 16])
+
+        // The library's own matching.
+        let library = LibraryStore.shared
+        for _ in 0..<40 where library.books.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        let t0 = Date()
+        let selfMatched = library.books.filter { library.match(title: $0.title, authors: $0.authors) != nil }.count
+        let matchable = library.books.filter { !AudibleRating.titleKey($0.title).full.isEmpty }.count
+        print("KITZITEST shelfarr library books=\(library.books.count) selfMatched=\(selfMatched)/\(matchable) took=\(String(format: "%.2f", Date().timeIntervalSince(t0)))s")
+        if let b = library.books.first(where: { AudibleRating.titleKey($0.title).head != nil && !$0.authors.isEmpty }),
+           let head = AudibleRating.titleVariants(b.title).dropFirst().first {
+            let plain = library.match(title: head, authors: b.authors)
+            let other = library.match(title: "\(head): A Different Subtitle Entirely", authors: b.authors)
+            let stranger = library.match(title: b.title, authors: ["Nobody Atall"])
+            print("KITZITEST shelfarr library '\(b.title)' head='\(head)' plain=\(plain?.title ?? "nil") otherSubtitle=\(other?.title ?? "nil") otherAuthor=\(stranger?.title ?? "nil")")
+        }
+        if let b = library.books.first(where: { AudibleRating.titleKey($0.title).head == nil && $0.author != nil && !AudibleRating.titleKey($0.title).full.isEmpty }) {
+            let authors = b.authors.isEmpty ? [b.author!] : b.authors
+            let sub = library.match(title: "\(b.title): A Novel", authors: authors)?.id == b.id
+            let box = library.match(title: "\(b.title): The Complete Trilogy", authors: authors) == nil
+            let author = library.match(title: "\(b.title): A Novel", authors: ["Nobody Atall"]) == nil
+            check("library '\(b.title)' with subtitle", sub)
+            check("library '\(b.title)' box set", box)
+            check("library '\(b.title)' other author", author)
+        }
+        print("KITZITEST done")
+    }
+}
+#endif
+
+#if DEBUG
+/// Audible matching and its cache (KITZI_TEST_OPEN=audibletest): reads Audible's
+/// public catalog only; nothing is saved to the server.
+enum AudibleTests {
+    static func check(_ name: String, _ ok: Bool) { print("KITZITEST audible \(name) ok=\(ok)") }
+
+    static func product(_ asin: String, _ title: String, _ author: String, mins: Int, stars: Double, ratings: Int, format: String = "unabridged") -> JSON {
+        ["asin": asin, "title": title, "authors": [["name": author]], "runtime_length_min": mins, "format_type": format,
+         "rating": ["overall_distribution": ["display_average_rating": stars, "num_ratings": ratings]]]
+    }
+
+    static func run() async {
+        let rating = AudibleRating.shared
+        let book = Book(id: "t", title: "The Long Road", durationSec: 600 * 60, authors: ["Jane Doe"])
+        // Unrated: only a sure match counts.
+        check("unrated strict", rating.pick([product("A1", "The Long Road", "Jane Doe", mins: 605, stars: 0, ratings: 0)], book: book)?.strict == true)
+        check("unrated loose skipped", rating.pick([product("A2", "The Long Road Home", "Jane Doe", mins: 605, stars: 0, ratings: 0)], book: book) == nil)
+        let loose = rating.pick([product("A3", "The Long Road Home", "Jane Doe", mins: 605, stars: 4.5, ratings: 10)], book: book)
+        check("rated prefix is loose", loose?.strict == false)
+        check("length off 5% is loose", rating.pick([product("A4", "The Long Road", "Jane Doe", mins: 630, stars: 4.5, ratings: 10)], book: book)?.strict == false)
+        check("other author is loose", rating.pick([product("A5", "The Long Road", "John Roe", mins: 600, stars: 4.5, ratings: 10)], book: book)?.strict == false)
+        // Unabridged over abridged (even with fewer ratings); sure over loose.
+        let editions = [product("AB", "The Long Road", "Jane Doe", mins: 598, stars: 4.5, ratings: 900, format: "abridged"),
+                        product("UN", "The Long Road", "Jane Doe", mins: 601, stars: 4.4, ratings: 50)]
+        check("unabridged preferred", rating.pick(editions, book: book)?.product.str("asin") == "UN")
+        let sureFirst = [product("LO", "The Long Road Home", "Jane Doe", mins: 600, stars: 4.8, ratings: 5000),
+                         product("SU", "The Long Road", "Jane Doe", mins: 600, stars: 4.0, ratings: 3)]
+        check("sure over loose", rating.pick(sureFirst, book: book)?.product.str("asin") == "SU")
+        check("podcast not a book", AudibleBook(["asin": "P", "title": "P", "content_delivery_type": "PodcastParent"])?.isBook == false
+              && AudibleBook(["asin": "B", "title": "B", "content_delivery_type": "MultiPartBook"])?.isBook == true)
+
+        // The match's certainty: an entry saved before it was kept isn't sure.
+        let oldEntry = try? JSONDecoder().decode(AudibleRating.Result.self, from: Data(#"{"asin":"A","stars":4,"count":1,"at":0}"#.utf8))
+        check("old entry decodes", oldEntry != nil && oldEntry?.sure == nil)
+        let stamp = Int(Date().timeIntervalSince1970)
+        for (name, sure, asin, want) in [("loose", false, nil, true), ("strict", true, nil, false), ("server", false, "B0SERVER", false)] as [(String, Bool, String?, Bool)] {
+            let id = "kitzitest-\(name)-\(stamp)"
+            Store.set(try? JSONEncoder().encode(AudibleRating.Result(asin: "A", stars: 4, count: 1, at: 0, sure: sure)), "audible2:\(id)")
+            check("unsure \(name)", rating.unsure(Book(id: id, title: "T", asin: asin)) == want)
+            Store.set(nil, "audible2:\(id)")
+        }
+
+        // The sample, on a book's page.
+        let sample = try? await AudibleCatalog.product("B08GHCSRKH")
+        print("KITZITEST audible sample \(sample?.sampleURL?.absoluteString ?? "none")")
+        check("sample", sample?.sampleURL?.absoluteString.hasSuffix(".mp3") == true)
+
+        // Names.
+        check("initials", AudibleRating.sameName("J.R.R. Tolkien", "J. R. R. Tolkien") && AudibleRating.sameName("JRR Tolkien", "j.r.r. tolkien"))
+        check("other name", !AudibleRating.sameName("Frank Herbert", "Brian Herbert"))
+
+        // Stores.
+        for s in ["us", "uk", "au", "jp", "de", "xx"] { print("KITZITEST audible store \(s) \(AudibleCatalog.base(s))") }
+        print("KITZITEST audible store current=\(AppSettings.shared.audibleStore) base=\(AudibleCatalog.base)")
+
+        // Stale on error: an expired copy of an unreachable URL is used.
+        let dead = URL(string: "https://api.audible.invalid/1.0/catalog/test")!
+        let file = AudibleCatalog.cacheFile(dead)
+        try? #"{"kitzi":"stale"}"#.data(using: .utf8)!.write(to: file)
+        try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3 * 86400)], ofItemAtPath: file.path)
+        let stale = try? await AudibleCatalog.get(dead, ttl: 3600)
+        check("stale on error", stale?.str("kitzi") == "stale")
+        try? FileManager.default.removeItem(at: file)
+        check("no copy throws", (try? await AudibleCatalog.get(dead, ttl: 3600)) == nil)
+
+        // Shared in-flight requests: two at once, both answered.
+        let live = URL(string: "\(AudibleCatalog.base)/products/B08G9PRS1K?response_groups=product_attrs")!
+        let ta = Task { try? await AudibleCatalog.get(live).obj("product")?.str("asin") }
+        let tb = Task { try? await AudibleCatalog.get(live).obj("product")?.str("asin") }
+        let (ra, rb) = (await ta.value, await tb.value)
+        check("shared request", ra == "B08G9PRS1K" && rb == "B08G9PRS1K")
+
+        // Prune: 20 days old goes, 1 day old stays.
+        let old = AudibleCatalog.cacheFile(URL(string: "https://kitzi.test/old")!), new = AudibleCatalog.cacheFile(URL(string: "https://kitzi.test/new")!)
+        for (f, days) in [(old, 20.0), (new, 1.0)] {
+            try? Data("{}".utf8).write(to: f)
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86400)], ofItemAtPath: f.path)
+        }
+        AudibleCatalog.prune(olderThan: 14 * 86400)
+        check("prune", !FileManager.default.fileExists(atPath: old.path) && FileManager.default.fileExists(atPath: new.path))
+        try? FileManager.default.removeItem(at: new)
+
+        // Strict and loose on the library's own books: books with the server's ASIN
+        // (is the sure match that ASIN?), and books without one (what Match would do).
+        let library = LibraryStore.shared
+        for _ in 0..<40 where library.books.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        for (label, books) in [("withAsin", Array(library.books.filter { $0.asin != nil }.shuffled().prefix(30))),
+                               ("noAsin", Array(library.books.filter { $0.asin == nil }.prefix(40)))] {
+            var strict = 0, looseN = 0, none = 0, failed = 0, strictSameAsin = 0
+            var examples: [String] = []
+            for b in books {
+                do {
+                    guard let m = try await rating.titleMatch(b) else { none += 1; continue }
+                    let a = AudibleBook(m.product)
+                    if m.strict {
+                        strict += 1
+                        if m.product.str("asin")?.uppercased() == b.asin { strictSameAsin += 1 } else if b.asin != nil {
+                            print("KITZITEST audible strict other edition '\(b.title)' server=\(b.asin!) audible=\(a?.asin ?? "?") '\(a?.title ?? "?")' \(a?.format ?? "-") \(a?.minutes ?? 0)m")
+                        }
+                    } else {
+                        looseN += 1
+                        if examples.count < 6 {
+                            examples.append("'\(b.title)' / \(b.author ?? "-") / \(b.durationSec.map(Format.hm) ?? "-")  vs  '\(a?.title ?? "?")' / \(a?.author ?? "-") / \(a?.minutes.map { Format.hm(Double($0) * 60) } ?? "-")")
+                        }
+                    }
+                } catch { failed += 1 }
+            }
+            print("KITZITEST audible match \(label) books=\(books.count) strict=\(strict) loose=\(looseN) none=\(none) failed=\(failed) strictIsServerAsin=\(strictSameAsin)")
+            for e in examples { print("KITZITEST audible loose \(label) \(e)") }
+        }
+
+        // Refresh by ASIN: a week-old saved match is asked again 50 to a request.
+        let known = library.books.filter { $0.asin != nil }.prefix(60)
+        for b in known {
+            if let d = Store.d.data(forKey: "audible2:\(b.id)"), var r = try? JSONDecoder().decode(AudibleRating.Result.self, from: d) {
+                r.at = 0
+                Store.set(try? JSONEncoder().encode(r), "audible2:\(b.id)")
+            }
+        }
+        let t0 = Date()
+        await rating.fill(Array(known))
+        let fresh = known.filter { b in
+            (Store.d.data(forKey: "audible2:\(b.id)").flatMap { try? JSONDecoder().decode(AudibleRating.Result.self, from: $0) }?.at ?? 0) > t0.timeIntervalSince1970 - 1
+        }.count
+        print("KITZITEST audible refresh books=\(known.count) refreshed=\(fresh) took=\(String(format: "%.1f", Date().timeIntervalSince(t0)))s busy=\(AudibleCatalog.busy)")
+
+        // Old matches (saved before their certainty was kept) checked once; a second
+        // fill re-checks nothing.
+        let fresh2 = AudibleRating.shared
+        let saved = { (b: Book) in Store.d.data(forKey: "audible2:\(b.id)").flatMap { try? JSONDecoder().decode(AudibleRating.Result.self, from: $0) } }
+        let oldBefore = library.books.filter { saved($0).map { $0.sure == nil && !$0.asin.isEmpty } == true }.count
+        let t1 = Date()
+        await fresh2.fill(library.books)
+        let first = fresh2.debugRecheck
+        let unsure = library.books.filter { fresh2.unsure($0) }.count
+        let oldAfter = library.books.filter { saved($0).map { $0.sure == nil && !$0.asin.isEmpty } == true }.count
+        print("KITZITEST audible recheck oldBefore=\(oldBefore) sureByServerAsin=\(first.server) researched=\(first.searched) stillUnsure=\(unsure) oldLeft=\(oldAfter) took=\(String(format: "%.1f", Date().timeIntervalSince(t1)))s busy=\(AudibleCatalog.busy)")
+        await fresh2.fill(library.books)
+        print("KITZITEST audible recheck second sureByServerAsin=\(fresh2.debugRecheck.server) researched=\(fresh2.debugRecheck.searched)")
+        check("recheck once", fresh2.debugRecheck.server == 0 && fresh2.debugRecheck.searched == 0)
+        print("KITZITEST done")
+    }
+}
+#endif

@@ -15,6 +15,8 @@ struct KeylineCarousel<Item: Identifiable, Content: View>: View {
     /// VoiceOver name of an item, and the book whose long-press menu it gets.
     var label: (Item) -> String = { _ in "" }
     var menuBook: (Item) -> Book? = { _ in nil }
+    /// Or the Audible book whose Shelfarr menu it gets (`shelfarrActions`).
+    var audibleMenu: (Item) -> AudibleBook? = { _ in nil }
     @ViewBuilder var content: (Item, _ fullness: CGFloat) -> Content
 
     /// Scroll position in points, from a real (invisible) horizontal ScrollView:
@@ -73,7 +75,9 @@ struct KeylineCarousel<Item: Identifiable, Content: View>: View {
                                     .accessibilityAddTraits(.isButton)
                                     .accessibilityAction { onTap(item) }
                                     .offset(x: 16 + f.x + scrollX)
-                                if let b = menuBook(item) { hit.bookContextMenu(b) } else { hit }
+                                if let b = menuBook(item) { hit.bookContextMenu(b) }
+                                else if let a = audibleMenu(item) { hit.shelfarrActions(a, preview: true) }
+                                else { hit }
                             }
                         }
                     }

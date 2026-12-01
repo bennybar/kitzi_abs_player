@@ -14,6 +14,9 @@ final class AudibleRating {
         var count: Int
         var at: Double
         var language: String? = nil
+        /// A sure match (the server's ASIN, or a title search's strict match, see
+        /// `pick`). Nil (saved before this was kept): not sure.
+        var sure: Bool? = nil
     }
     @ObservationIgnored private var memory: [String: Result] = [:]
     @ObservationIgnored private var inflight: [String: Task<Result?, Never>] = [:]
@@ -23,6 +26,8 @@ final class AudibleRating {
     private(set) var fillTotal = 0
     #if DEBUG
     @ObservationIgnored private var clearedForTest = false
+    /// The last fill's old matches made sure by the server's ASIN, and searched again.
+    @ObservationIgnored var debugRecheck = (server: 0, searched: 0)
     #endif
 
     private static let maxAge: Double = 7 * 86400
@@ -40,6 +45,17 @@ final class AudibleRating {
         Store.set(try? JSONEncoder().encode(r), Self.key(id))
     }
 
+    /// Forgets every match (another Audible store's).
+    func clear() {
+        memory = [:]
+        Store.removeAll(prefixes: ["audible2:"])
+    }
+
+    /// A match turned down (its ASIN undone): "no match" until the next week's search.
+    func reject(_ id: String) {
+        save(id, Result(asin: "", stars: 0, count: 0, at: Date().timeIntervalSince1970))
+    }
+
     /// The rating already known (this session, or saved, however old), without asking Audible.
     func cached(_ id: String) -> Result? {
         guard let r = saved(id), r.stars > 0 else { return nil }
@@ -48,6 +64,12 @@ final class AudibleRating {
 
     /// The book's Audible ASIN as already known (no lookup).
     func knownAsin(_ id: String) -> String? { saved(id).flatMap { $0.asin.isEmpty ? nil : $0.asin } }
+
+    /// Matched by a title search that wasn't sure (no server ASIN): its Audible book
+    /// may be another one with a similar title.
+    func unsure(_ book: Book) -> Bool {
+        book.asin == nil && saved(book.id).map { !$0.asin.isEmpty && $0.sure != true } == true
+    }
 
     /// The book's Audible language as already known (no lookup).
     func knownLanguage(_ id: String) -> String? { saved(id)?.language }
@@ -75,7 +97,9 @@ final class AudibleRating {
         let t = Task { () -> Result? in
             do {
                 // A real answer (a match, or none) is saved; "no match" as an empty ASIN.
-                let r = try await fetch(book) ?? Result(asin: "", stars: 0, count: 0, at: Date().timeIntervalSince1970)
+                // One matched before is refreshed by its ASIN, not searched again.
+                let r = try await fetch(book, known: old.flatMap { $0.asin.isEmpty ? nil : $0.asin }, knownSure: old?.sure)
+                    ?? Result(asin: "", stars: 0, count: 0, at: Date().timeIntervalSince1970)
                 save(book.id, r)
                 return r
             } catch {
@@ -89,8 +113,10 @@ final class AudibleRating {
         return r
     }
 
-    /// Looks up the ratings not known yet. Books with the server's ASIN go 50 to a
-    /// request; the rest (a title search each) a few at a time.
+    /// Looks up the ratings not known yet or older than a week. Books with an ASIN
+    /// (the server's, or matched before) go 50 to a request; books never looked up
+    /// (a title search each) a few at a time. Stops when Audible asks to slow down:
+    /// the rest are asked the next time.
     func fill(_ books: [Book]) async {
         guard fillTotal == 0 else { return }
         #if DEBUG
@@ -102,29 +128,48 @@ final class AudibleRating {
         let started = Date()
         defer { print("KITZITEST fill took=\(String(format: "%.1f", Date().timeIntervalSince(started)))s rated=\(books.filter { cached($0.id) != nil }.count)/\(books.count)") }
         #endif
-        let todo = books.filter { saved($0.id) == nil }
-        guard !todo.isEmpty else { return }
-        fillTotal = todo.count
+        let now = Date().timeIntervalSince1970
+        // Matches saved before their certainty was kept (once each): the server's own
+        // ASIN is sure; one a title search found is searched again to know.
+        var recheck: [Book] = [], madeSure = 0
+        for b in books {
+            guard var r = saved(b.id), r.sure == nil, !r.asin.isEmpty else { continue }
+            if let a = b.asin {
+                if a.uppercased() == r.asin { r.sure = true; save(b.id, r); madeSure += 1 }
+            } else {
+                recheck.append(b)
+            }
+        }
+        #if DEBUG
+        debugRecheck = (madeSure, recheck.count)
+        #endif
+        let todo = books.filter { b in saved(b.id).map { now - $0.at >= Self.maxAge } ?? true }
+        let withAsin = todo.compactMap { b in (b.asin ?? knownAsin(b.id)).map { (book: b, asin: $0.uppercased()) } }
+        var without = todo.filter { $0.asin == nil && saved($0.id) == nil }
+        guard !withAsin.isEmpty || !without.isEmpty || !recheck.isEmpty else { return }
+        fillTotal = withAsin.count + without.count + recheck.count
         fillDone = 0
         defer { fillTotal = 0 }
-        let withAsin = todo.filter { $0.asin != nil }, without = todo.filter { $0.asin == nil }
         for start in stride(from: 0, to: withAsin.count, by: 50) {
-            if Task.isCancelled { return }
-            let chunk = Array(withAsin[start..<min(start + 50, withAsin.count)])
-            let asins = chunk.compactMap(\.asin).joined(separator: ",")
-            guard let root = try? await product("https://api.audible.com/1.0/catalog/products?asins=\(asins)&response_groups=rating,product_attrs") else { continue }
+            if Task.isCancelled || AudibleCatalog.busy { return }
+            let chunk = withAsin[start..<min(start + 50, withAsin.count)]
+            let asins = chunk.map(\.asin).joined(separator: ",")
+            guard let root = try? await product("\(AudibleCatalog.base)/products?asins=\(asins)&response_groups=rating,product_attrs") else { continue }
             var found: [String: JSON] = [:]
             for p in root.objs("products") { if let a = p.str("asin") { found[a.uppercased()] = p } }
-            let now = Date().timeIntervalSince1970
-            for b in chunk {
-                // Not in Audible's (US) catalog: no stars, but the ASIN stays known.
-                let r = found[b.asin!].flatMap(result) ?? Result(asin: b.asin!, stars: 0, count: 0, at: now)
-                save(b.id, r)
+            for (b, asin) in chunk {
+                if let p = found[asin], p.str("content_delivery_type") != nil, let r = result(p, sure: b.asin != nil ? true : saved(b.id)?.sure) {
+                    save(b.id, r)
+                } else {
+                    // Not in this store's catalog: a title search, as a book never matched.
+                    without.append(b)
+                    fillTotal += 1
+                }
             }
             fillDone += chunk.count
         }
         for start in stride(from: 0, to: without.count, by: 4) {
-            if Task.isCancelled { return }
+            if Task.isCancelled || AudibleCatalog.busy { return }
             await withTaskGroup(of: Void.self) { g in
                 for b in without[start..<min(start + 4, without.count)] {
                     g.addTask { _ = await self.lookup(b) }
@@ -132,37 +177,66 @@ final class AudibleRating {
             }
             fillDone += min(4, without.count - start)
         }
+        for start in stride(from: 0, to: recheck.count, by: 4) {
+            if Task.isCancelled || AudibleCatalog.busy { return }
+            await withTaskGroup(of: Void.self) { g in
+                for b in recheck[start..<min(start + 4, recheck.count)] {
+                    g.addTask { await self.recheck(b) }
+                }
+            }
+            fillDone += min(4, recheck.count - start)
+        }
     }
 
-    /// Nil when Audible has no match; throws when it couldn't be asked.
-    private func fetch(_ book: Book) async throws -> Result? {
+    /// Sure when a title search's strict match is the saved one; left unknown (asked
+    /// again next time) when Audible couldn't be asked.
+    private func recheck(_ book: Book) async {
+        guard var r = saved(book.id) else { return }
+        do {
+            let m = try await titleMatch(book)
+            r.sure = m?.strict == true && m?.product.str("asin")?.uppercased() == r.asin
+            save(book.id, r)
+        } catch {}
+    }
+
+    /// Nil when Audible has no match; throws when it couldn't be asked. `known`: the
+    /// ASIN an earlier search matched (`knownSure`: surely; nil: not known yet).
+    private func fetch(_ book: Book, known: String? = nil, knownSure: Bool? = nil) async throws -> Result? {
         // The server's ASIN is the reliable match (the library list carries it;
         // an older cached copy may not, so ask the server then).
-        var asin = book.asin
-        if asin == nil { asin = try? await API.shared.item(book.id)?.obj("media")?.obj("metadata")?.str("asin") }
-        if let asin, !asin.isEmpty {
-            if let p = try await product("https://api.audible.com/1.0/catalog/products/\(asin)?response_groups=rating,product_attrs")?.obj("product") {
-                return result(p)
-            }
-            // Not in this store's catalog: still the book's ASIN.
-            return Result(asin: asin, stars: 0, count: 0, at: Date().timeIntervalSince1970)
+        var asin = book.asin ?? known
+        var sure = book.asin != nil ? true : knownSure
+        if asin == nil {
+            asin = try? await API.shared.item(book.id)?.obj("media")?.obj("metadata")?.str("asin")
+            if asin != nil { sure = true }
         }
-        // Else a search, as the Android app does: title variants, with the first
-        // author and then without, matched on title, author and running time.
+        if let asin, !asin.isEmpty,
+           let p = try await product("\(AudibleCatalog.base)/products/\(asin)?response_groups=rating,product_attrs")?.obj("product"),
+           p.str("content_delivery_type") != nil { // (an ASIN this store doesn't have comes back bare)
+            return result(p, sure: sure)
+        }
+        // Not in this store's catalog (or no ASIN): a title search; else still the book's ASIN.
+        if let m = try await titleMatch(book) { return result(m.product, sure: m.strict) }
+        guard let asin, !asin.isEmpty else { return nil }
+        return Result(asin: asin, stars: 0, count: 0, at: Date().timeIntervalSince1970, sure: sure)
+    }
+
+    /// Audible's book for a library book by a title search, as the Android app does
+    /// (title variants, with the first author and then without), and whether it's a
+    /// sure match (see `pick`). Nil when none; throws when Audible couldn't be asked.
+    func titleMatch(_ book: Book) async throws -> (product: JSON, strict: Bool)? {
         let author = (book.authors.first ?? book.author?.components(separatedBy: ",").first)?
             .trimmingCharacters(in: .whitespaces)
         for q in Self.titleVariants(book.title) {
             var found = try await search(q, author: author)
             if found.isEmpty, author != nil { found = try await search(q, author: nil) }
-            if let best = pick(found, titles: Self.titleVariants(book.title).map(Self.norm), author: author, durationSec: book.durationSec) {
-                return result(best)
-            }
+            if let best = pick(found, book: book) { return best }
         }
         return nil
     }
 
     private func search(_ title: String, author: String?) async throws -> [JSON] {
-        var c = URLComponents(string: "https://api.audible.com/1.0/catalog/products")!
+        var c = URLComponents(string: "\(AudibleCatalog.base)/products")!
         c.queryItems = [.init(name: "title", value: title), .init(name: "num_results", value: "10"),
                         .init(name: "products_sort_by", value: "Relevance"),
                         .init(name: "response_groups", value: "rating,product_attrs,product_desc,contributors")]
@@ -171,27 +245,41 @@ final class AudibleRating {
         return root.objs("products")
     }
 
-    private func pick(_ products: [JSON], titles: [String], author: String?, durationSec: Double?) -> JSON? {
-        let wantAuthor = author.map(Self.norm)
-        var best: (JSON, Int)?
+    /// The search result that is the book. Sure (`strict`): the same full title, an
+    /// author in common, and the running time within 3% when both are known. Else
+    /// a title that starts the same, with the author or the running time (8%), and
+    /// rated: unrated, only a sure match counts (a new release has no ratings yet).
+    /// Sure ones first, then unabridged, then the most rated.
+    func pick(_ products: [JSON], book: Book) -> (product: JSON, strict: Bool)? {
+        let titles = Self.titleVariants(book.title).map(Self.norm)
+        let wanted = book.authors.isEmpty ? (book.author?.components(separatedBy: ",") ?? []) : book.authors
+        let wantAuthor = wanted.first.map(Self.norm).flatMap { $0.isEmpty ? nil : $0 }
+        var best: (product: JSON, strict: Bool, rank: (Int, Int, Int))?
         for p in products {
-            let t = Self.norm(p.str("title") ?? "")
+            let title = p.str("title") ?? ""
+            let t = Self.norm(title)
             guard !t.isEmpty, titles.contains(where: { Self.similar($0, t) }) else { continue }
-            var durationOk = false
-            if let want = durationSec, want > 0, let mins = p.num("runtime_length_min"), mins > 0 {
-                if abs(mins * 60 - want) / want > 0.08 { continue }
+            var durationOk = false, durationClose = true
+            if let want = book.durationSec, want > 0, let mins = p.num("runtime_length_min"), mins > 0 {
+                let off = abs(mins * 60 - want) / want
+                if off > 0.08 { continue }
                 durationOk = true
+                durationClose = off <= 0.03
             }
+            let names = p.objs("authors").compactMap { $0.str("name") }
             if let wantAuthor {
-                let authors = p.objs("authors").compactMap { $0.str("name") }.map(Self.norm)
+                let authors = names.map(Self.norm)
                 let authorOk = authors.contains { $0.contains(wantAuthor) || wantAuthor.contains($0) }
                 if !authorOk && !durationOk { continue }
             }
+            let strict = wantAuthor != nil && !names.isEmpty && durationClose
+                && Self.sameTitle(book.title, title) && Self.sameAuthor(wanted, names)
             let count = p.obj("rating")?.obj("overall_distribution")?.int("num_ratings") ?? 0
-            if (p.obj("rating")?.obj("overall_distribution")?.num("display_average_rating") ?? 0) <= 0 { continue }
-            if best == nil || count > best!.1 { best = (p, count) }
+            if !strict, (p.obj("rating")?.obj("overall_distribution")?.num("display_average_rating") ?? 0) <= 0 { continue }
+            let rank = (strict ? 1 : 0, p.str("format_type") == "unabridged" ? 1 : 0, count)
+            if best == nil || rank > best!.rank { best = (p, strict, rank) }
         }
-        return best?.0
+        return best.map { ($0.product, $0.strict) }
     }
 
     /// The title as searched: without "(Unabridged)", brackets, "Book 3"…, and the
@@ -218,6 +306,37 @@ final class AudibleRating {
             .trimmingCharacters(in: .whitespaces)
     }
 
+    /// The title as compared for "the same book": `titleVariants`' full title and the
+    /// part before its subtitle, normalised. No head for a collection: "Foundation:
+    /// The Complete Trilogy" isn't "Foundation".
+    static func titleKey(_ title: String) -> (full: String, head: String?) {
+        let v = titleVariants(title)
+        let full = norm(v.first ?? title)
+        guard v.count > 1, v[0].range(of: #"(?i)\b(trilogy|quartet|collection|omnibus|box(ed)? set|complete|books \d)"#,
+                                        options: .regularExpression) == nil else { return (full, nil) }
+        return (full, norm(v[1]))
+    }
+
+    /// The same full title, or one is the other without its subtitle ("The Martian" and
+    /// "The Martian: A Novel"); two different subtitles aren't ("Mistborn: Secret History"
+    /// and "Mistborn: The Final Empire").
+    static func sameTitle(_ a: String, _ b: String) -> Bool {
+        let x = titleKey(a), y = titleKey(b)
+        return !x.full.isEmpty && (x.full == y.full || (x.head == nil && x.full == y.head) || (y.head == nil && y.full == x.head))
+    }
+
+    /// An author in common (or no author on one side). Whole names: "Frank Herbert" isn't "Brian Herbert".
+    static func sameAuthor(_ a: [String], _ b: [String]) -> Bool {
+        let x = a.map(norm).filter { !$0.isEmpty }, y = b.map(norm).filter { !$0.isEmpty }
+        return x.isEmpty || y.isEmpty || x.contains { m in y.contains { $0.contains(m) || m.contains($0) } }
+    }
+
+    /// The same person's name, however the initials are spaced ("J.R.R. Tolkien", "J. R. R. Tolkien", "JRR Tolkien").
+    static func sameName(_ a: String, _ b: String) -> Bool {
+        let x = norm(a).replacingOccurrences(of: " ", with: "")
+        return !x.isEmpty && x == norm(b).replacingOccurrences(of: " ", with: "")
+    }
+
     /// Same title, or one is the other plus a subtitle.
     static func similar(_ a: String, _ b: String) -> Bool {
         a == b || (a.count >= 6 && b.hasPrefix(a)) || (b.count >= 6 && a.hasPrefix(b))
@@ -226,19 +345,18 @@ final class AudibleRating {
     /// Nil for "not found"; throws when Audible couldn't be reached or failed.
     private func product(_ url: String) async throws -> JSON? {
         guard let u = URL(string: url) else { return nil }
-        let (data, resp) = try await URLSession.shared.data(from: u)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, code) = try await AudibleCatalog.fetch(u)
         if code == 404 { return nil }
         guard code == 200 else { throw URLError(.badServerResponse) }
         return JSONUtil.parse(data) as? JSON
     }
 
     /// Stars 0 when it has none yet.
-    private func result(_ p: JSON) -> Result? {
+    private func result(_ p: JSON, sure: Bool?) -> Result? {
         guard let asin = p.str("asin") else { return nil }
         let d = p.obj("rating")?.obj("overall_distribution")
         let stars = d?.num("display_average_rating") ?? d?.num("average_rating") ?? 0
         return Result(asin: asin.uppercased(), stars: stars, count: d?.int("num_ratings") ?? 0,
-                      at: Date().timeIntervalSince1970, language: p.str("language"))
+                      at: Date().timeIntervalSince1970, language: p.str("language"), sure: sure)
     }
 }

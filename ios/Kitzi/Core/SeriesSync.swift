@@ -69,7 +69,7 @@ enum SeriesSync {
         for start in stride(from: 0, to: asins.count, by: 50) {
             if Task.isCancelled { break }
             let chunk = asins[start..<min(start + 50, asins.count)].joined(separator: ",")
-            guard let url = URL(string: "https://api.audible.com/1.0/catalog/products?asins=\(chunk)&response_groups=series,product_attrs"),
+            guard let url = URL(string: "\(AudibleCatalog.base)/products?asins=\(chunk)&response_groups=series,product_attrs"),
                   let root = try? await AudibleCatalog.get(url, ttl: 86400) else { continue }
             for p in root.objs("products") {
                 guard let a = p.str("asin") else { continue }

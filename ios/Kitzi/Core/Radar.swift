@@ -26,6 +26,13 @@ final class Radar {
 
         var releaseDay: Date? { releaseDate.flatMap { Self.day.date(from: String($0.prefix(10))) } }
         var isUpcoming: Bool { (releaseDay ?? .distantPast) > Date() }
+        /// As an Audible book: what a row's state and Send to Shelfarr need.
+        var book: AudibleBook {
+            var p: JSON = ["asin": asin, "title": title, "authors": (author?.components(separatedBy: ", ") ?? []).map { ["name": $0] }]
+            p["release_date"] = releaseDate
+            p["product_images"] = cover.map { ["252": $0] }
+            return AudibleBook(p)!
+        }
         private static let day: DateFormatter = {
             let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
         }()
@@ -62,10 +69,12 @@ final class Radar {
     func checkAll(force: Bool = false, background: Bool = false) async {
         guard Session.shared.signedIn else { return }
         let now = Date().timeIntervalSince1970
-        if AppSettings.shared.notifyShelfarr, force || now - (Store.double("shelfarr_checked_at") ?? 0) > 180 {
+        let shelfarrLast = Store.double("shelfarr_checked_at") ?? 0
+        if AppSettings.shared.notifyShelfarr, force || now - shelfarrLast > 180 {
             Store.set(now, "shelfarr_checked_at")
-            await checkShelfarr()
+            await checkShelfarr(since: shelfarrLast)
         }
+        if Shelfarr.shared.configured { await Shelfarr.shared.sendReleased() }
         if AppSettings.shared.radar {
             let last = Store.double("radar_checked_at") ?? 0
             if force || now - last > (background ? 24 : 12) * 3600 { await checkReleases() }
@@ -102,7 +111,7 @@ final class Radar {
         /// A source couldn't be asked: what it found before is kept this time.
         var incomplete = false
         func add(_ b: AudibleBook, _ reason: String) {
-            guard found[b.asin] == nil, inWindow(b), library.match(b) == nil else { return }
+            guard found[b.asin] == nil, b.isBook, inWindow(b), library.match(b) == nil else { return }
             found[b.asin] = Find(asin: b.asin, title: b.title, author: b.author, cover: b.thumbURL?.absoluteString,
                                  releaseDate: b.releaseDate, reason: reason, foundAt: now.timeIntervalSince1970)
         }
@@ -131,7 +140,7 @@ final class Radar {
                 }
                 // Only the author's own books (a search also finds books "with" them),
                 // and not anthologies they have one story in.
-                for b in list where b.authors.count <= 3 && b.authors.contains(where: { $0.localizedCaseInsensitiveCompare(a) == .orderedSame }) {
+                for b in list where b.authors.count <= 3 && b.authors.contains(where: { AudibleRating.sameName($0, a) }) {
                     add(b, "New from \(a)")
                 }
             }
@@ -147,12 +156,22 @@ final class Radar {
         let series = library.series().filter { s in s.books.contains { recent.contains($0.id) } }.prefix(25)
         for s in series {
             if Task.isCancelled { return }
-            guard let found = try? await AudibleCatalog.series(named: s.name, books: s.books),
-                  let all = try? await AudibleCatalog.seriesBooks(found.ref, language: found.language) else { continue }
+            let all: [AudibleBook]
+            let ref: AudibleBook.SeriesRef
+            do {
+                guard let found = try await AudibleCatalog.series(named: s.name, books: s.books) else { continue }
+                ref = found.ref
+                all = try await AudibleCatalog.seriesBooks(found.ref, language: found.language)
+            } catch {
+                incomplete = true
+                continue
+            }
             let owned = s.books.compactMap(\.seriesSequence).max() ?? 0
+            var seen = Set<Double>()
             for b in all {
-                let n = AudibleCatalog.numbers(b.seriesRefs.first { $0.asin == found.ref.asin }?.sequence)
-                guard n.count == 1, n[0] > owned else { continue }
+                let n = AudibleCatalog.numbers(b.seriesRefs.first { $0.asin == ref.asin }?.sequence)
+                // One edition per number (the unabridged one comes first).
+                guard n.count == 1, n[0] > owned, b.isBook, seen.insert(n[0]).inserted else { continue }
                 add(b, "Book \(AudibleCatalog.label(n[0])) of \(s.name)")
             }
         }
@@ -192,23 +211,39 @@ final class Radar {
         await Notifier.releases(fresh, out: nowOut)
     }
 
-    /// Shelfarr requests that have arrived since the last check.
+    /// Shelfarr requests that have arrived, or that Shelfarr couldn't get, since the
+    /// last check (`since`, seconds since 1970; 0: never checked).
     @MainActor
-    func checkShelfarr() async {
+    func checkShelfarr(since: Double = Store.double("shelfarr_checked_at") ?? 0) async {
         let shelfarr = Shelfarr.shared
         guard shelfarr.configured, (try? await shelfarr.refresh()) != nil else { return }
         let before = (Store.d.dictionary(forKey: "shelfarr_statuses") as? [String: String]) ?? [:]
-        var now: [String: String] = [:]
-        var arrived: [ShelfarrRequest] = []
-        for r in shelfarr.requests {
-            now[String(r.id)] = r.status
-            if r.isCompleted, let was = before[String(r.id)], was != r.status { arrived.append(r) }
-        }
-        Store.set(now, "shelfarr_statuses")
+        let (arrived, stuck) = Self.shelfarrChanges(shelfarr.requests, before: before, sinceMs: Int64(since * 1000))
+        Store.set(Dictionary(shelfarr.requests.map { (String($0.id), $0.status) }, uniquingKeysWith: { a, _ in a }), "shelfarr_statuses")
+        for r in stuck { await Notifier.stuck(r) }
         guard !arrived.isEmpty else { return }
         // Into the library first, so the notification opens the book itself.
         await LibraryStore.shared.refreshNewest()
         for r in arrived { await Notifier.ready(r) }
+    }
+
+    /// What's news since the statuses seen before: completed ones, and ones that
+    /// stopped short (once, not again from one such status to another). A request
+    /// not seen before counts when it was made since the last check (`sinceMs`):
+    /// it can finish between two checks.
+    static func shelfarrChanges(_ requests: [ShelfarrRequest], before: [String: String], sinceMs: Int64)
+        -> (arrived: [ShelfarrRequest], stuck: [ShelfarrRequest]) {
+        var arrived: [ShelfarrRequest] = [], stuck: [ShelfarrRequest] = []
+        for r in requests {
+            let was = before[String(r.id)]
+            guard was.map({ $0 != r.status }) ?? (sinceMs > 0 && (r.createdMs ?? 0) > sinceMs) else { continue }
+            if r.isCompleted {
+                arrived.append(r)
+            } else if r.isStuck, !ShelfarrRequest.stuckStatuses.contains(was ?? "") {
+                stuck.append(r)
+            }
+        }
+        return (arrived, stuck)
     }
 }
 
@@ -252,6 +287,23 @@ enum Notifier {
         await post(id: "shelfarr-\(r.id)", title: "Ready to listen", body: [r.title, r.author].compactMap { $0 }.joined(separator: " · "), info: info)
     }
 
+    /// A book waiting for release is out, but Shelfarr has no result that surely is it
+    /// (`found`: it has some to pick from).
+    @MainActor
+    static func readyToRequest(_ b: AudibleBook, found: Bool) async {
+        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return }
+        await post(id: "onrelease-\(b.asin)", title: "Ready to request \(b.title)",
+                   body: found ? "It's out. Pick the right book to send to Shelfarr." : "It's out, but Shelfarr didn't find it yet. Try again from its page.",
+                   info: ["open": "audible", "asin": b.asin])
+    }
+
+    @MainActor
+    static func stuck(_ r: ShelfarrRequest) async {
+        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return }
+        await post(id: "shelfarr-stuck-\(r.id)", title: "Shelfarr couldn't get \(r.title)", body: r.issue ?? r.statusDetail,
+                   info: ["open": "shelfarr", "id": String(r.id)])
+    }
+
     private static func post(id: String, title: String, body: String, info: [String: String]) async {
         let content = UNMutableNotificationContent()
         content.title = title
@@ -267,7 +319,7 @@ enum Notifier {
 @Observable
 final class NotificationRoute {
     static let shared = NotificationRoute()
-    enum Target: Equatable { case audible(String), book(title: String, author: String?), releases, whatNext }
+    enum Target: Equatable { case audible(String), book(title: String, author: String?), releases, whatNext, shelfarr(Int) }
     var pending: Target?
 
     func handle(_ info: [AnyHashable: Any]) {
@@ -275,6 +327,7 @@ final class NotificationRoute {
         case "audible": if let a = info["asin"] as? String { pending = .audible(a) }
         case "book": if let t = info["title"] as? String { pending = .book(title: t, author: info["author"] as? String) }
         case "releases": pending = .releases
+        case "shelfarr": if let id = (info["id"] as? String).flatMap(Int.init) { pending = .shelfarr(id) }
         default: break
         }
     }

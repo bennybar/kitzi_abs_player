@@ -13,6 +13,10 @@ struct ShelfarrView: View {
     @State private var requesting: ShelfarrBook?
     @State private var deleting: ShelfarrRequest?
     @State private var testOpen: ShelfarrRequest?
+    /// The library's copy of each request's book, and the search results in the
+    /// library: worked out when the list or the library changes, not per row.
+    @State private var owned: [Int: Book] = [:]
+    @State private var resultsOwned: Set<String> = []
 
     private var isWorking: Bool { shelfarr.requests.contains(where: \.isWorking) }
 
@@ -22,7 +26,7 @@ struct ShelfarrView: View {
                 ProgressView("Searching…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let results {
                 resultsList(results)
-            } else if !shelfarr.requests.isEmpty {
+            } else if !shelfarr.requests.isEmpty || !shelfarr.onRelease.isEmpty {
                 requestsList
             } else if let loadError {
                 ContentUnavailableView {
@@ -78,6 +82,10 @@ struct ShelfarrView: View {
             }
             #endif
         }
+        .task(id: "\(library.booksVersion) \(shelfarr.requests.map(\.id))") {
+            owned = Dictionary(shelfarr.requests.compactMap { r in library.match(title: r.title, authors: r.author.map { [$0] } ?? []).map { (r.id, $0) } },
+                               uniquingKeysWith: { a, _ in a })
+        }
         // While something is in progress and this tab is on screen, keep its status current.
         .task(id: isWorking) {
             while isWorking && !Task.isCancelled {
@@ -122,6 +130,27 @@ struct ShelfarrView: View {
         let open = shelfarr.requests.filter { !$0.isCompleted }
         let completed = shelfarr.requests.filter(\.isCompleted)
         return List {
+            if !shelfarr.onRelease.isEmpty {
+                Section("Waiting for Release") {
+                    ForEach(shelfarr.onRelease.sorted { $0.release < $1.release }) { w in
+                        NavigationLink(value: AudibleASIN(asin: w.asin)) {
+                            HStack(spacing: 14) {
+                                AudibleCover(url: w.cover, size: 60)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(w.title).font(.headline).lineLimit(2)
+                                    if let a = w.author { Text(a).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                                    Text("Will request on \(w.release.formatted(date: .abbreviated, time: .omitted))")
+                                        .font(.footnote).foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .swipeActions {
+                            Button { shelfarr.cancelOnRelease(w.asin) } label: { Label("Cancel", systemImage: "calendar.badge.minus") }.tint(.red)
+                        }
+                    }
+                }
+            }
             if !open.isEmpty {
                 Section("In Progress") {
                     ForEach(open) { requestRow($0) }
@@ -143,7 +172,7 @@ struct ShelfarrView: View {
         } label: {
             HStack(spacing: 14) {
                 // Your library's cover when the book is there: most requests' ids have no Open Library cover.
-                if let b = library.matching(title: r.title, author: r.author) {
+                if let b = owned[r.id] {
                     CoverImage(book: b)
                         .frame(width: 60, height: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -181,12 +210,17 @@ struct ShelfarrView: View {
                             if let y = b.year { Text(String(y)).font(.footnote).foregroundStyle(.secondary) }
                         }
                         Spacer(minLength: 8)
-                        if let r = shelfarr.requests.first(where: { $0.workId == b.workId && $0.bookType == "audiobook" }) {
+                        let r = shelfarr.requests.filter { $0.workId == b.workId && $0.bookType == "audiobook" }.max { $0.id < $1.id }
+                        if let r, !r.isFailed {
                             ShelfarrStatusBadge(request: r)
-                        } else if library.matching(title: b.title, author: b.author) != nil {
-                            Label("In Library", systemImage: "checkmark").font(.footnote).foregroundStyle(.secondary)
+                        } else if resultsOwned.contains(b.workId) {
+                            Menu {
+                                Button("Request Anyway") { requesting = b }
+                            } label: {
+                                Label("In Library", systemImage: "checkmark").font(.footnote).foregroundStyle(.secondary)
+                            }
                         } else {
-                            Button("Request") { requesting = b }
+                            Button(r == nil ? "Request" : "Request Again") { requesting = b }
                                 .font(.subheadline.weight(.semibold))
                                 .buttonStyle(.glass)
                         }
@@ -222,7 +256,9 @@ struct ShelfarrView: View {
         do {
             // The badges on the results come from the requests list: it may have changed on the server.
             try? await shelfarr.refresh()
-            results = try await shelfarr.search(q)
+            let found = try await shelfarr.search(q)
+            resultsOwned = Set(found.filter { library.match(title: $0.title, authors: $0.author.map { [$0] } ?? []) != nil }.map(\.workId))
+            results = found
         } catch {
             Toast.show(error.localizedDescription)
         }
@@ -243,29 +279,6 @@ private struct ShelfarrStatusBadge: View {
     }
 }
 
-extension LibraryStore {
-    /// The library's copy of a book known only by title and author. Files are named many
-    /// ways: "Revelation Space (Unabridged)", "Infinite Book 2 - Infinite2", "World War Z:
-    /// An Oral History…", or with the narrator as a second author, so this compares the
-    /// title's parts and the first author's surname.
-    func matching(title: String, author: String?) -> Book? {
-        let parts = { (t: String) -> [String] in
-            t.replacingOccurrences(of: #"\s*\([^)]*\)"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: "’", with: "'")
-                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-                .replacingOccurrences(of: " - ", with: ":")
-                .split(separator: ":")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-        }
-        guard let wanted = parts(title).first else { return nil }
-        let surname = author?.split(separator: ",").first?.split(separator: " ").last.map(String.init)
-        return books.first { b in
-            guard surname == nil || b.author?.range(of: surname ?? "", options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return false }
-            return parts(b.title).contains(wanted)
-        }
-    }
-}
-
 /// One request: the book (from your library when it's there, else Open Library) and the request itself.
 struct ShelfarrRequestView: View {
     let request: ShelfarrRequest
@@ -279,7 +292,7 @@ struct ShelfarrRequestView: View {
 
     /// The latest from the server, once the list has it.
     private var current: ShelfarrRequest { shelfarr.requests.first { $0.id == request.id } ?? request }
-    private var libraryBook: Book? { library.matching(title: request.title, author: request.author) }
+    private var libraryBook: Book? { library.match(title: request.title, authors: request.author.map { [$0] } ?? []) }
 
     var body: some View {
         let r = current
@@ -350,6 +363,21 @@ struct ShelfarrRequestView: View {
             }
 
             Section {
+                if r.isFailed, r.bookType != "ebook", let work = r.workId {
+                    Button("Request Again") {
+                        Task {
+                            do {
+                                try await shelfarr.request(ShelfarrBook(workId: work, title: r.title, author: r.author, year: nil, coverURL: nil))
+                                Haptics.success()
+                                Toast.show("Requested \(r.title) again")
+                                dismiss()
+                            } catch {
+                                Haptics.failure()
+                                Toast.show(error.localizedDescription)
+                            }
+                        }
+                    }
+                }
                 Button("Delete Request", role: .destructive) { confirmDelete = true }
             }
         }
@@ -404,7 +432,13 @@ struct ShelfarrSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             } footer: {
-                Text("In Shelfarr, open Profile → API tokens and create a token with search:read, requests:read and requests:write.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("In Shelfarr, open Profile → API tokens and create a token with search:read, requests:read and requests:write.")
+                    if url.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://") {
+                        Text("This address isn't encrypted: the token and password would be sent in the clear. Use https:// if the server has it.")
+                            .foregroundStyle(.orange)
+                    }
+                }
             }
             Section {
                 TextField("Username", text: $username)

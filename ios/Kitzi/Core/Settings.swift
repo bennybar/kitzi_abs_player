@@ -28,6 +28,13 @@ final class AppSettings {
     var seriesMissing: Bool { didSet { d.set(seriesMissing, forKey: "ui_series_missing_enabled") } }
     var audibleReviews: Bool { didSet { d.set(audibleReviews, forKey: "ui_audible_reviews_enabled") } }
     var becauseFinished: Bool { didSet { d.set(becauseFinished, forKey: "ui_because_finished_enabled") } }
+    /// The Audible store everything Audible comes from ("us", "uk", …: AudibleCatalog.stores).
+    var audibleStore: String {
+        didSet {
+            d.set(audibleStore, forKey: "audible_store")
+            if audibleStore != oldValue { AudibleCatalog.clearCaches() }
+        }
+    }
     /// Notifications: new releases from the library's authors and series (and followed narrators).
     var radar: Bool { didSet { d.set(radar, forKey: "notify_new_releases") } }
     /// Notifications: a Shelfarr request has arrived in the library.
@@ -91,6 +98,7 @@ final class AppSettings {
         seriesMissing = b("ui_series_missing_enabled", true)
         audibleReviews = b("ui_audible_reviews_enabled", true)
         becauseFinished = b("ui_because_finished_enabled", true)
+        audibleStore = d.string(forKey: "audible_store") ?? "us"
         radar = b("notify_new_releases", false)
         notifyShelfarr = b("notify_shelfarr_ready", false)
         chapterTicks = b("ui_progress_bar_chapterized", true)

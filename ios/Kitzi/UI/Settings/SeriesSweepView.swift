@@ -390,6 +390,13 @@ private struct GroupCard: View {
                 Image(systemName: "arrow.down").font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.leading, 14)
                 side("Audible", theirs, strike: false, muted: false, accent: true)
             }
+            let unsure = group.items.filter { AudibleRating.shared.unsure($0.book) }
+            if !unsure.isEmpty {
+                Label(group.items.count == 1 ? "Matched by title only — check it's the same book"
+                      : "\(unsure.count) of these matched by title only — check they're the same books",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            }
             // The books, each with its own change.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
@@ -405,6 +412,9 @@ private struct GroupCard: View {
                                 }
                             Text(item.book.title).font(.caption.weight(.semibold)).lineLimit(2)
                             Text(numbers(item.change)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            if group.items.count > 1, AudibleRating.shared.unsure(item.book) {
+                                Label("Title match", systemImage: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                            }
                         }
                         .frame(width: 96, alignment: .leading)
                     }
@@ -414,7 +424,12 @@ private struct GroupCard: View {
                 VStack(spacing: 8) {
                     ForEach(group.items) { item in
                         HStack {
-                            Text(item.book.title).font(.subheadline).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.book.title).font(.subheadline).lineLimit(1)
+                                if AudibleRating.shared.unsure(item.book) {
+                                    Text("Matched by title only — check it's the same book").font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                                }
+                            }
                             Spacer()
                             Picker("", selection: Binding(get: { item.accept }, set: { v in if let v { sweep.answer(book: item.id, in: group.id, v) } })) {
                                 Text("Mine").tag(Bool?.some(false))
@@ -473,7 +488,8 @@ private struct GroupCard: View {
     }
 }
 
-/// Every series change the sweep (or its Undo) made, a sweep at a time.
+/// Every change the sweep (or its Undo) made, a sweep at a time: series, and
+/// Audible matches saved from Library Health.
 struct SeriesLogView: View {
     @State private var sweep = SeriesSweep.shared
     @State private var undoing: Set<UUID> = []
@@ -511,7 +527,7 @@ struct SeriesLogView: View {
                 }
             }
         }
-        .navigationTitle("Series Log")
+        .navigationTitle("Changes Log")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 ShareLink(item: sweep.logText) { Image(systemName: "square.and.arrow.up") }
@@ -526,14 +542,19 @@ struct SeriesLogView: View {
                 .opacity(e.undone ? 0.5 : 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                HStack(spacing: 4) {
-                    Text(e.before.isEmpty ? "No series" : e.before.map(\.label).joined(separator: ", "))
-                        .strikethrough(!e.undone && e.error == nil).foregroundStyle(.secondary)
-                    Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
-                    Text(e.after.isEmpty ? "No series" : e.after.map(\.label).joined(separator: ", "))
-                        .foregroundStyle(e.undone ? .secondary : Color.accentColor)
+                if let asin = e.asin {
+                    Text("Audible match: \(e.match ?? asin)").font(.caption).lineLimit(2)
+                        .strikethrough(e.undone).foregroundStyle(e.undone ? .secondary : Color.accentColor)
+                } else {
+                    HStack(spacing: 4) {
+                        Text(e.before.isEmpty ? "No series" : e.before.map(\.label).joined(separator: ", "))
+                            .strikethrough(!e.undone && e.error == nil).foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                        Text(e.after.isEmpty ? "No series" : e.after.map(\.label).joined(separator: ", "))
+                            .foregroundStyle(e.undone ? .secondary : Color.accentColor)
+                    }
+                    .font(.caption).lineLimit(2)
                 }
-                .font(.caption).lineLimit(2)
                 if let err = e.error { Text(err).font(.caption2).foregroundStyle(.red) }
             }
             Spacer(minLength: 6)

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The radar's finds: books just out or coming from your authors, series and
 /// followed narrators that aren't in the library. Each opens its Audible page
-/// (Send to Shelfarr is there).
+/// (Send to Shelfarr is there, and in its long-press menu).
 struct ReleasesView: View {
     @Environment(AppSettings.self) private var settings
     private let radar = Radar.shared
@@ -31,6 +31,7 @@ struct ReleasesView: View {
             }
         }
         .kitziBackground(grouped: true)
+        .shelfarrSending()
         .animation(.kitzi, value: finds)
         .navigationTitle("New Releases")
         .refreshable { await radar.checkReleases() }
@@ -39,7 +40,8 @@ struct ReleasesView: View {
     }
 
     private func row(_ f: Radar.Find) -> some View {
-        NavigationLink(value: AudibleASIN(asin: f.asin)) {
+        let book = f.book
+        return NavigationLink(value: AudibleASIN(asin: f.asin)) {
             HStack(spacing: 12) {
                 AudibleCover(url: f.cover.flatMap(URL.init(string:)), size: 56)
                 VStack(alignment: .leading, spacing: 3) {
@@ -49,9 +51,11 @@ struct ReleasesView: View {
                         Text(f.isUpcoming ? "Out \(d.formatted(date: .abbreviated, time: .omitted))" : "Released \(d.formatted(date: .abbreviated, time: .omitted))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    AudibleStateBadge(book: book)
                 }
             }
         }
+        .shelfarrActions(book)
     }
 }
 

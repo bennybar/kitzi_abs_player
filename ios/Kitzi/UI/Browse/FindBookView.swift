@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import SwiftUI
 
@@ -28,6 +29,8 @@ struct AudibleBook: Identifiable, Hashable {
     /// The genres with their Audible ids (tappable on the book's page).
     let genreRefs: [AudibleGenre]
     let summary: String?
+    /// Audible's listening sample (on a book's page only: the list groups don't ask for it).
+    let sampleURL: URL?
     var id: String { asin }
 
     struct SeriesRef: Hashable { let asin: String; let title: String; let sequence: String? }
@@ -37,6 +40,8 @@ struct AudibleBook: Identifiable, Hashable {
     }()
 
     var author: String? { authors.isEmpty ? nil : authors.joined(separator: ", ") }
+    /// An audiobook (not a podcast, or a series' own entry).
+    var isBook: Bool { kind == nil || kind == "Audiobook" }
     var year: String? { releaseDate.map { String($0.prefix(4)) } }
 
     init?(_ p: JSON) {
@@ -75,6 +80,7 @@ struct AudibleBook: Identifiable, Hashable {
         }
         genres = genreRefs.map(\.name)
         summary = (p.str("publisher_summary") ?? p.str("merchandising_summary")).map(BookDetailView.stripHTML)
+        sampleURL = p.str("sample_url").flatMap(URL.init(string:))
     }
 
     private static func kindLabel(_ t: String) -> String {
@@ -89,10 +95,19 @@ struct AudibleBook: Identifiable, Hashable {
 
 enum AudibleCatalog {
     /// Everything a book's page shows.
-    static let groups = "rating,product_desc,product_attrs,contributors,media,series,category_ladders,product_extended_attrs"
+    static let groups = "rating,product_desc,product_attrs,contributors,media,series,category_ladders,product_extended_attrs,sample"
     /// What a list row shows (about half the download): the page loads the rest.
     static let listGroups = "rating,product_attrs,contributors,media,series"
-    private static let base = "https://api.audible.com/1.0/catalog"
+    /// Audible's stores (the "audible_store" setting) and their domains.
+    static let stores: [(id: String, name: String, domain: String)] = [
+        ("us", "United States", "com"), ("uk", "United Kingdom", "co.uk"), ("ca", "Canada", "ca"),
+        ("au", "Australia", "com.au"), ("de", "Germany", "de"), ("fr", "France", "fr"), ("it", "Italy", "it"),
+        ("es", "Spain", "es"), ("in", "India", "in"), ("jp", "Japan", "co.jp"),
+    ]
+    static func domain(_ store: String) -> String { stores.first { $0.id == store }?.domain ?? "com" }
+    static func base(_ store: String) -> String { "https://api.audible.\(domain(store))/1.0/catalog" }
+    /// The catalog of the store chosen in Settings.
+    static var base: String { base(AppSettings.shared.audibleStore) }
 
     enum SearchSort: String, CaseIterable, Identifiable {
         case relevance = "Relevance", bestSellers = "BestSellers", newest = "-ReleaseDate", longest = "-RuntimeLength"
@@ -169,32 +184,95 @@ enum AudibleCatalog {
 
     // Answers are kept (memory and disk) for `ttl` seconds: a page opened again
     // costs nothing, and Audible isn't asked more than it needs to be.
-    private static var memory: [String: (Date, JSON)] = [:]
+    final class Cached {
+        let at: Date
+        let json: JSON
+        init(_ at: Date, _ json: JSON) { self.at = at; self.json = json }
+    }
+    private static let memory: NSCache<NSString, Cached> = {
+        let c = NSCache<NSString, Cached>()
+        c.countLimit = 200
+        return c
+    }()
+    private static var inflight: [String: Task<Data, Error>] = [:]
     private static let cacheDir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("audible")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
 
+    /// The answer's file: a stable name (hashValue changes every launch).
+    static func cacheFile(_ url: URL) -> URL {
+        cacheDir.appendingPathComponent(SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined())
+    }
+
     static func get(_ url: URL, ttl: Double = 0) async throws -> JSON {
         let key = url.absoluteString
-        // A stable name (hashValue changes every launch).
-        let file = cacheDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined())
+        let file = cacheFile(url)
         if ttl > 0 {
-            if let (at, j) = memory[key], Date().timeIntervalSince(at) < ttl { return j }
+            if let c = memory.object(forKey: key as NSString), Date().timeIntervalSince(c.at) < ttl { return c.json }
             if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path), let at = attrs[.modificationDate] as? Date,
                Date().timeIntervalSince(at) < ttl, let d = try? Data(contentsOf: file), let j = JSONUtil.parse(d) as? JSON {
-                memory[key] = (at, j)
+                memory.setObject(Cached(at, j), forKey: key as NSString)
                 return j
             }
         }
-        let (data, resp) = try await URLSession.shared.data(from: url)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200, let root = JSONUtil.parse(data) as? JSON else { throw URLError(.badServerResponse) }
-        if ttl > 0 {
-            memory[key] = (Date(), root)
-            try? data.write(to: file, options: .atomic)
+        // Screens asking for the same thing at once share one request.
+        let task = inflight[key] ?? Task {
+            let (data, code) = try await fetch(url)
+            guard code == 200 else { throw URLError(.badServerResponse) }
+            return data
         }
-        return root
+        inflight[key] = task
+        defer { if inflight[key] == task { inflight[key] = nil } }
+        do {
+            let data = try await task.value
+            guard let root = JSONUtil.parse(data) as? JSON else { throw URLError(.cannotParseResponse) }
+            if ttl > 0 {
+                memory.setObject(Cached(Date(), root), forKey: key as NSString)
+                try? data.write(to: file, options: .atomic)
+            }
+            return root
+        } catch {
+            // Offline, or Audible failing: the expired copy rather than nothing.
+            if ttl > 0, let d = try? Data(contentsOf: file), let j = JSONUtil.parse(d) as? JSON { return j }
+            throw error
+        }
+    }
+
+    /// Audible asked to slow down (429, or 503): nothing is asked until then.
+    private static var pausedUntil = Date.distantPast
+    static var busy: Bool { Date() < pausedUntil }
+
+    /// Audible's answer and its status code. Throws when it can't be reached, or
+    /// asks to slow down (then nothing more is asked for 10 minutes).
+    static func fetch(_ url: URL) async throws -> (Data, Int) {
+        guard !busy else { throw URLError(.resourceUnavailable) }
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 429 || code == 503 {
+            pausedUntil = Date().addingTimeInterval(600)
+            throw URLError(.resourceUnavailable)
+        }
+        return (data, code)
+    }
+
+    /// Removes saved answers older than `age` seconds (0: all).
+    static func prune(olderThan age: Double, now: Date = Date()) {
+        let fm = FileManager.default
+        for f in (try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            guard let at = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(at) >= age else { continue }
+            try? fm.removeItem(at: f)
+        }
+    }
+
+    /// Everything kept from Audible (when the store changes: another store's answers).
+    static func clearCaches() {
+        memory.removeAllObjects()
+        genreCache = [:]
+        prune(olderThan: 0)
+        AudibleRating.shared.clear()
     }
 }
 
@@ -252,6 +330,7 @@ struct FindBookView: View {
                 List {
                     ForEach(shown) { b in
                         NavigationLink(value: b) { AudibleRow(book: b) }
+                            .shelfarrActions(b)
                             .listRowBackground(Color.clear)
                             // Near the end: the next page.
                             .onAppear { if b.id == shown.last?.id { Task { await loadMore() } } }
@@ -268,6 +347,7 @@ struct FindBookView: View {
             }
         }
         .kitziBackground()
+        .shelfarrSending()
         .navigationTitle("Find Book")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, isPresented: $searchActive, placement: .navigationBarDrawer(displayMode: .always),
@@ -387,7 +467,6 @@ struct AudibleStars: View {
 
 struct AudibleRow: View {
     let book: AudibleBook
-    @Environment(LibraryStore.self) private var library
 
     var body: some View {
         HStack(spacing: 12) {
@@ -396,14 +475,12 @@ struct AudibleRow: View {
                 Text(book.title).font(.body.weight(.semibold)).lineLimit(2)
                 if let a = book.author { Text(a).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
                 if let s = book.stars { AudibleStars(stars: s, count: book.ratingCount).font(.caption) }
-                HStack(spacing: 6) {
-                    Text([book.minutes.map { Format.hm(Double($0 * 60)) }, book.format, book.year].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if library.match(book) != nil {
-                        Text("In Library").font(.caption2.weight(.bold)).foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.15), in: Capsule())
-                    }
+                let meta = Text([book.minutes.map { Format.hm(Double($0 * 60)) }, book.format, book.year].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                // The badge beside, or under when it doesn't fit ("Requested · Downloading").
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { meta; AudibleStateBadge(book: book) }
+                    VStack(alignment: .leading, spacing: 3) { meta; AudibleStateBadge(book: book) }
                 }
             }
         }
@@ -501,6 +578,7 @@ struct AudibleBookView: View {
             }
             // Already in the library: nothing to send.
             if library.match(book) == nil { ShelfarrSendButton(book: book) }
+            if let url = book.sampleURL { AudibleSampleButton(url: url) }
         }
     }
 
@@ -620,7 +698,8 @@ struct SimilarBooksRow: View {
                         return [w - medium - small - 16, medium, small]
                     },
                     onTap: { opened = $0 },
-                    label: { $0.title }
+                    label: { $0.title },
+                    audibleMenu: { $0 }
                 ) { s, fullness in
                     AudibleCarouselCover(book: s, inLibrary: owned.contains(s.asin), fullness: fullness)
                 }
@@ -631,6 +710,7 @@ struct SimilarBooksRow: View {
         // Its own gap below, only when there's something (see AudibleReviewsCard).
         .padding(.bottom, loaded && similar.isEmpty ? 0 : 18)
         .navigationDestination(item: $opened) { AudibleBookView(book: $0) }
+        .shelfarrSending()
         .task(id: book.id) {
             similar = []
             loaded = false
@@ -673,105 +753,198 @@ struct AudibleCarouselCover: View {
             .foregroundStyle(.white)
             .padding(12)
             .opacity(Double(max(fullness * 1.6 - 0.6, 0)))
-            if inLibrary {
-                Image(systemName: "checkmark.circle.fill").font(.title3)
-                    .symbolRenderingMode(.palette).foregroundStyle(.white, Color.accentColor)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .opacity(Double(max(fullness * 1.6 - 0.6, 0)))
+            Group {
+                if inLibrary {
+                    Image(systemName: "checkmark.circle.fill").font(.title3)
+                        .symbolRenderingMode(.palette).foregroundStyle(.white, Color.accentColor)
+                } else if Shelfarr.shared.configured, let r = Shelfarr.shared.request(for: book) {
+                    Text("Requested · \(r.statusLabel)").font(.caption2.weight(.bold)).foregroundStyle(.white).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.85), in: Capsule())
+                }
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .opacity(Double(max(fullness * 1.6 - 0.6, 0)))
         }
     }
 }
 
-/// "Send to Shelfarr" for an Audible book: Shelfarr is searched for it, you pick
-/// the right result, and it's requested. "Requested on Shelfarr · Status" once it
-/// is. Nothing when Shelfarr isn't set up. `compact`: a small button (on a card).
+/// "Send to Shelfarr" for an Audible book (see `ShelfarrSend`). "Requested on
+/// Shelfarr · Status" once it is (tap: the request); "Request Again" when that
+/// failed. An upcoming book: "Request When Released", then "Will request on 12 Mar"
+/// with Cancel. Nothing when Shelfarr isn't set up. `compact`: a small button (on a card).
 struct ShelfarrSendButton: View {
     let book: AudibleBook
     var compact = false
-    @State private var matches: [ShelfarrBook]?
-    @State private var busy = false
+    @State private var send = ShelfarrSend()
+    @State private var opened: ShelfarrRequest?
 
     var body: some View {
         Group {
             if Shelfarr.shared.configured {
-                if let r = existingRequest {
-                    Label("Requested on Shelfarr · \(r.status.capitalized)", systemImage: "tray.and.arrow.down")
+                let existing = Shelfarr.shared.request(for: book)
+                let upcoming = (book.releaseDay ?? .distantPast) > Date()
+                if let r = existing, !r.isFailed {
+                    Button { opened = r } label: {
+                        HStack(spacing: 4) {
+                            Label("Requested on Shelfarr · \(r.statusLabel)", systemImage: "tray.and.arrow.down")
+                            Image(systemName: "chevron.right").imageScale(.small)
+                        }
                         .font(compact ? .caption : .subheadline).foregroundStyle(.secondary)
-                } else if compact {
-                    button.font(.subheadline.weight(.semibold)).buttonStyle(.glass)
+                    }
+                    .buttonStyle(.plain)
+                } else if upcoming, let w = Shelfarr.shared.onRelease(book.asin) {
+                    HStack(spacing: 8) {
+                        Label("Will request on \(w.release.formatted(date: .abbreviated, time: .omitted))", systemImage: "calendar.badge.clock")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Button("Cancel") { Shelfarr.shared.cancelOnRelease(book.asin) }.buttonStyle(.borderless)
+                    }
+                    .font(compact ? .caption : .subheadline)
                 } else {
-                    button.font(.headline).frame(height: 50).buttonStyle(.glassProminent)
+                    let b = upcoming
+                        ? button("Request When Released", "calendar.badge.clock", action: { Shelfarr.shared.requestOnRelease(book) })
+                        : button(existing == nil ? "Send to Shelfarr" : "Request Again", "tray.and.arrow.down.fill", action: { Task { await send.start(book) } })
+                    if compact {
+                        b.font(.subheadline.weight(.semibold)).buttonStyle(.glass)
+                    } else {
+                        b.font(.headline).frame(height: 50).buttonStyle(.glassProminent)
+                    }
                 }
             }
         }
-        .task { if Shelfarr.shared.configured, Shelfarr.shared.requests.isEmpty { try? await Shelfarr.shared.refresh() } }
-        .confirmationDialog("Which book should Shelfarr get?", isPresented: Binding(get: { matches != nil }, set: { if !$0 { matches = nil } }),
-                            titleVisibility: .visible, presenting: matches) { matches in
-            ForEach(matches.prefix(6)) { m in
-                Button([m.title, m.author, m.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")) {
-                    Task { await request(m) }
-                }
+        .task { await Shelfarr.shared.refreshIfStale() }
+        .shelfarrPicker(send)
+        .sheet(item: $opened) { r in
+            NavigationStack {
+                ShelfarrRequestView(request: r)
+                    .kitziDestinations()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { opened = nil } label: { Image(systemName: "xmark") }
+                        }
+                    }
             }
-        } message: { _ in
-            Text("Shelfarr will search for the audiobook and download it to your library.")
         }
     }
 
-    private var button: some View {
-        Button { Task { await find() } } label: {
+    private func button(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        let busy = send.busy == book.asin
+        return Button(action: action) {
             HStack(spacing: 8) {
-                if busy { ProgressView() } else { Image(systemName: "tray.and.arrow.down.fill") }
-                Text("Send to Shelfarr")
+                if busy { ProgressView() } else { Image(systemName: icon) }
+                Text(title)
             }
             .frame(maxWidth: .infinity)
             .frame(minHeight: compact ? 34 : 50)
         }
         .disabled(busy)
     }
+}
 
-    /// A request already on Shelfarr for this title.
-    private var existingRequest: ShelfarrRequest? {
-        let t = AudibleRating.norm(book.title)
-        return Shelfarr.shared.requests.first { AudibleRating.similar(AudibleRating.norm($0.title), t) }
-    }
+/// Audible's sample of the book, played here with its progress (a book playing in
+/// Kitzi pauses; nothing else of it changes). Stops when the page goes.
+private struct AudibleSampleButton: View {
+    let url: URL
+    @State private var player: AVPlayer?
+    @State private var progress = 0.0
 
-    private func find() async {
-        busy = true
-        defer { busy = false }
-        let title = AudibleRating.titleVariants(book.title).first ?? book.title
-        let author = book.authors.first
-        do {
-            var found = try await Shelfarr.shared.search([title, author].compactMap { $0 }.joined(separator: " "))
-            if found.isEmpty, author != nil { found = try await Shelfarr.shared.search(title) }
-            if found.isEmpty {
-                Toast.show("Shelfarr didn't find \(book.title)")
-            } else {
-                // The likeliest first: same title, then same author.
-                let t = AudibleRating.norm(title), a = author.map(AudibleRating.norm)
-                matches = found.sorted { score($0, t, a) > score($1, t, a) }
+    var body: some View {
+        Button {
+            if player == nil { play() } else { stop() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: player == nil ? "play.fill" : "stop.fill")
+                Text(player == nil ? "Play Sample" : "Stop Sample")
+                if player != nil {
+                    ProgressView(value: progress).frame(maxWidth: 120)
+                }
             }
-        } catch {
-            Toast.show(error.localizedDescription)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 44)
         }
+        .font(.subheadline.weight(.semibold))
+        .buttonStyle(.glass)
+        .task(id: player == nil) {
+            while let p = player, !Task.isCancelled {
+                let total = p.currentItem?.duration.seconds ?? 0
+                if total.isFinite, total > 0 {
+                    progress = min(p.currentTime().seconds / total, 1)
+                    if progress >= 1 { stop(); return }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        .onDisappear { stop() }
+        #if DEBUG
+        // Test hook (simulator screenshots): start it.
+        .task { if ProcessInfo.processInfo.environment["KITZI_TEST_SAMPLE"] != nil { play() } }
+        #endif
     }
 
-    private func score(_ m: ShelfarrBook, _ title: String, _ author: String?) -> Int {
-        var s = AudibleRating.similar(AudibleRating.norm(m.title), title) ? 2 : 0
-        if let author, let ma = m.author.map(AudibleRating.norm), ma.contains(author) || author.contains(ma) { s += 1 }
-        return s
+    private func play() {
+        Player.shared.pause()
+        let p = AVPlayer(url: url)
+        p.play()
+        player = p
+        progress = 0
     }
 
-    private func request(_ m: ShelfarrBook) async {
-        do {
-            try await Shelfarr.shared.request(m)
-            Haptics.success()
-            Toast.show("Sent \(m.title) to Shelfarr")
-            try? await Shelfarr.shared.refresh()
-        } catch {
-            Haptics.failure()
-            Toast.show(error.localizedDescription)
+    private func stop() {
+        player?.pause()
+        player = nil
+        progress = 0
+    }
+}
+
+/// Shelfarr's results for a book, the likeliest first: tap the one to request.
+struct ShelfarrPicker: View {
+    let results: [ShelfarrBook]
+    let best: String?
+    let pick: (ShelfarrBook) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(results.prefix(20)) { m in
+                        Button { pick(m) } label: {
+                            HStack(spacing: 12) {
+                                CoverImage(book: nil, url: m.coverURL)
+                                    .frame(width: 52, height: 52)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(m.title).font(.body.weight(.semibold)).lineLimit(2)
+                                    if let a = m.author { Text(a).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                                    if let y = m.year { Text(String(y)).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                Spacer(minLength: 8)
+                                if m.workId == best {
+                                    Text("Best Match").font(.caption2.weight(.bold)).foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(m.workId == best ? Color.accentColor.opacity(0.08) : Color.clear)
+                    }
+                } footer: {
+                    Text("Shelfarr will search for the audiobook and download it to your library.")
+                }
+            }
+            .listStyle(.plain)
+            .kitziBackground()
+            .navigationTitle("Which book?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                }
+            }
         }
     }
 }
