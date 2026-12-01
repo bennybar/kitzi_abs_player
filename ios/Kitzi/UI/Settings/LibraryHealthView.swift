@@ -290,9 +290,13 @@ struct LibraryHealthView: View {
         var tried = 0, failed = 0
         fixingAll = issue
         stopAll = false
-        for b in books where !stopAll {
-            tried += 1
-            if await fix(b, issue, quiet: true, run: run) != nil { failed += 1 }
+        let doing = issue == .asin ? "Matching to Audible" : "Filling from Audible"
+        await BackgroundWork.run("Fixing library", "\(doing) · \(books.count) books") { work in
+            for b in books where !stopAll && !work.expired {
+                work.update(tried, of: books.count, "\(doing) · \(tried + 1) of \(books.count)")
+                tried += 1
+                if await fix(b, issue, quiet: true, run: run) != nil { failed += 1 }
+            }
         }
         fixingAll = nil
         Haptics.success()

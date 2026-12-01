@@ -6,6 +6,7 @@
 	<array>
 		<string>com.bennybar.kitzi.progress-push</string>
 		<string>com.bennybar.kitzi.library-refresh</string>
+		<string>com.bennybar.kitzi.work.*</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>

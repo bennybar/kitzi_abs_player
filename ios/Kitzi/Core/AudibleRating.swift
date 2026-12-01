@@ -320,8 +320,12 @@ final class AudibleRating {
     static func titleKey(_ title: String) -> (full: String, head: String?) {
         let v = titleVariants(title)
         let full = norm(v.first ?? title)
-        guard v.count > 1, v[0].range(of: #"(?i)\b(trilogy|quartet|collection|omnibus|box(ed)? set|complete|books \d)"#,
-                                        options: .regularExpression) == nil else { return (full, nil) }
+        // A collection word with a single book's number is that one book of the
+        // series ("Starfish: Rifters Trilogy, Book 1"), not a box set. (The number
+        // is read from the title as given: the variants drop it.)
+        let collection = v[0].range(of: #"(?i)\b(trilogy|quartet|collection|omnibus|box(ed)? set|complete|books \d)"#, options: .regularExpression) != nil
+            && title.range(of: #"(?i)\b(book|bk|volume|vol|part)\.?\s*\d+\b|#\s*\d+\b"#, options: .regularExpression) == nil
+        guard v.count > 1, !collection else { return (full, nil) }
         return (full, norm(v[1]))
     }
 

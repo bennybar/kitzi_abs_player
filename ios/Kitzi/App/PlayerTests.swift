@@ -397,6 +397,9 @@ enum ShelfarrTests {
             let box = library.match(title: "\(b.title): The Complete Trilogy", authors: authors) == nil
             let author = library.match(title: "\(b.title): A Novel", authors: ["Nobody Atall"]) == nil
             check("library '\(b.title)' with subtitle", sub)
+            // One book of a "Trilogy" series is still that book; the box set isn't.
+            check("trilogy book one", AudibleRating.sameTitle("Starfish: Rifters Trilogy Series, Book 1", "Starfish")
+                  && !AudibleRating.sameTitle("Foundation: The Complete Trilogy", "Foundation"))
             check("library '\(b.title)' box set", box)
             check("library '\(b.title)' other author", author)
         }
@@ -548,4 +551,45 @@ enum AudibleTests {
         print("KITZITEST done")
     }
 }
+enum YearTests {
+    /// Times Year in Review's load for this year and last, and what the server
+    /// answers for bigger pages (KITZI_TEST_OPEN=yeartest).
+    static func run() async {
+        let library = LibraryStore.shared
+        for _ in 0..<40 where library.books.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        let now = YearReview.calendar.component(.year, from: Date())
+        for per in [100, 500, 1000] {
+            let t = Date()
+            if let (_, d) = try? await API.shared.send("/api/me/listening-sessions?itemsPerPage=\(per)&page=0"), let j = JSONUtil.parse(d) as? JSON {
+                print("KITZITEST year probe per=\(per) honoured=\(j.num("itemsPerPage") ?? -1) numPages=\(j.num("numPages") ?? -1) total=\(j.num("total") ?? -1) sessions=\(j.objs("sessions").count) bytes=\(d.count) took=\(String(format: "%.2f", Date().timeIntervalSince(t)))s")
+            }
+        }
+        try? FileManager.default.removeItem(at: YearReview.cacheFile)
+        for (y, what) in [(now, "cold"), (now - 1, "cold"), (now, "warm"), (now - 1, "warm")] {
+            var t = Date()
+            let c = YearReview.cached(year: y, library: library)
+            print("KITZITEST year \(y) \(what) cached shown=\(c != nil) in=\(String(format: "%.3f", Date().timeIntervalSince(t)))s")
+            t = Date()
+            var pages = (0, 0)
+            let r = await YearReview.load(year: y, library: library) { pages = ($0, $1) }
+            let size = (try? FileManager.default.attributesOfItem(atPath: YearReview.cacheFile.path)[.size] as? Int) ?? 0
+            print("KITZITEST year \(y) \(what) took=\(String(format: "%.2f", Date().timeIntervalSince(t)))s pages=\(pages.0)/\(pages.1) hours=\(String(format: "%.1f", (r?.totalSec ?? 0) / 3600)) books=\(r?.books.count ?? -1) days=\(r?.days ?? -1) top=\(r?.books.first?.name ?? "-") cacheBytes=\(size)")
+        }
+        print("KITZITEST done")
+    }
+}
+
+enum WorkTests {
+    /// A fake 20-step job through BackgroundWork, for the system's progress UI (KITZI_TEST_OPEN=worktest).
+    static func run() async {
+        await BackgroundWork.run("Test work", "Step 0 of 20") { work in
+            for i in 0..<20 where !work.expired {
+                work.update(i, of: 20, "Step \(i + 1) of 20")
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        print("KITZITEST done")
+    }
+}
+
 #endif

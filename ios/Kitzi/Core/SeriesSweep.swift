@@ -245,22 +245,25 @@ final class SeriesSweep {
         let sweep = UUID()
         task = Task {
             var saved = 0, failed = 0
-            for (i, p) in plan.enumerated() {
-                if stopping { break }
-                current = p.book
-                let r = await SeriesSync.save(p.book.id, p.target)
-                if r.error == nil, let before = r.before, SeriesSync.same(before, r.after) {
-                    // Already so on the server: nothing written, nothing logged.
-                } else {
-                    log.append(LogEntry(at: Date(), bookId: p.book.id, title: p.book.title, before: r.before ?? [], after: r.after, error: r.error, sweep: sweep))
-                    saveLog()
-                    if r.error == nil { saved += 1 } else { failed += 1 }
+            await BackgroundWork.run("Saving series", "\(plan.count) books") { work in
+                for (i, p) in plan.enumerated() {
+                    if stopping || work.expired { break }
+                    current = p.book
+                    work.update(i, of: plan.count, "\(i + 1) of \(plan.count) · \(p.book.title)")
+                    let r = await SeriesSync.save(p.book.id, p.target)
+                    if r.error == nil, let before = r.before, SeriesSync.same(before, r.after) {
+                        // Already so on the server: nothing written, nothing logged.
+                    } else {
+                        log.append(LogEntry(at: Date(), bookId: p.book.id, title: p.book.title, before: r.before ?? [], after: r.after, error: r.error, sweep: sweep))
+                        saveLog()
+                        if r.error == nil { saved += 1 } else { failed += 1 }
+                    }
+                    phase = .applying(done: i + 1, total: plan.count)
                 }
-                phase = .applying(done: i + 1, total: plan.count)
+                // The library again, with the new series (many books changed: a full sync).
+                current = nil
+                await LibraryStore.shared.syncAll()
             }
-            // The library again, with the new series (many books changed: a full sync).
-            current = nil
-            await LibraryStore.shared.syncAll()
             groups = []
             spellings = []
             phase = .finished(saved: saved, failed: failed)

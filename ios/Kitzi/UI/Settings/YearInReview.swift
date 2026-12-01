@@ -27,45 +27,116 @@ struct YearReview {
         return c
     }()
 
-    /// Built from the sessions (newest first, paged) and the library.
-    @MainActor
-    static func load(year: Int, library: LibraryStore) async -> YearReview? {
-        var r = YearReview(year: year)
-        let cal = Self.calendar
-        guard let from = cal.date(from: DateComponents(year: year, month: 1, day: 1)),
-              let to = cal.date(from: DateComponents(year: year + 1, month: 1, day: 1)) else { return nil }
-        let dayFormat = DateFormatter()
-        dayFormat.locale = Locale(identifier: "en_US_POSIX")
-        dayFormat.dateFormat = "yyyy-MM-dd"
+    /// What's kept of a listening session (the server's are about 2 KB each).
+    struct Listened: Codable {
+        var id: String
+        var item: String
+        /// yyyy-MM-dd
+        var day: String
+        var sec: Double
+        /// ms. The server lists the latest updated first.
+        var updated: Double
+        var title: String?
+        var author: String?
+    }
 
+    /// Every session read so far, and the day from which they're all here: the
+    /// history only grows, so a year once read needn't be read again.
+    struct Cache: Codable {
+        var sessions: [String: Listened] = [:]
+        var from = Date.distantFuture
+    }
+
+    static let cacheFile = Store.supportDir.appendingPathComponent("listening_sessions.json")
+
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static func start(_ year: Int) -> Date? { calendar.date(from: DateComponents(year: year, month: 1, day: 1)) }
+
+    private static func readCache() -> Cache? {
+        (try? Data(contentsOf: cacheFile)).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
+    }
+
+    /// One page of sessions, and how many pages there are.
+    private static func page(_ n: Int) async -> (sessions: [Listened], pages: Int)? {
+        guard let root = try? await API.shared.getJSON("/api/me/listening-sessions?itemsPerPage=500&page=\(n)") as? JSON else { return nil }
+        let sessions = root.objs("sessions").compactMap { s -> Listened? in
+            let day = s.str("date") ?? s.num("startedAt").map { dayFormat.string(from: Date(timeIntervalSince1970: $0 / 1000)) }
+            guard let id = s.str("id"), let item = s.str("libraryItemId"), let day else { return nil }
+            return Listened(id: id, item: item, day: day, sec: s.num("timeListening") ?? 0, updated: s.num("updatedAt") ?? 0,
+                            title: s.str("displayTitle"), author: s.str("displayAuthor"))
+        }
+        return (sessions, Int(root.num("numPages") ?? 1))
+    }
+
+    /// The year from the sessions on the phone, when they go back to its start (nil: they don't).
+    static func cached(year: Int, library: LibraryStore) -> YearReview? {
+        guard let c = readCache(), let from = start(year), c.from <= from else { return nil }
+        return build(year: year, c.sessions.values, library: library)
+    }
+
+    /// The server's sessions, newest first, a few pages at a time: back to those
+    /// already on the phone when they cover the year, else back past its start.
+    /// A year that's over and on the phone isn't read again.
+    static func load(year: Int, library: LibraryStore, reading: (Int, Int) -> Void) async -> YearReview? {
+        var c = readCache() ?? Cache()
+        guard let from = start(year) else { return nil }
+        let covered = c.from <= from
+        if covered && year < calendar.component(.year, from: Date()) { return build(year: year, c.sessions.values, library: library) }
+        let newest = c.sessions.values.map(\.updated).max() ?? 0
+        let reachedEnough = { (s: [Listened]) in s.isEmpty || s.contains { covered ? $0.updated <= newest : $0.day < "\(year)-01-01" } }
+        guard let first = await page(0) else { return covered ? build(year: year, c.sessions.values, library: library) : nil }
+        for s in first.sessions { c.sessions[s.id] = s }
+        var read = 1, done = reachedEnough(first.sessions), failed = false
+        reading(read, first.pages)
+        func rest(_ work: BackgroundWork?) async {
+            while !done && !failed && read < first.pages {
+                // Four at a time, taken in order: the first that reaches far enough ends it.
+                let tasks = (read..<min(read + 4, first.pages)).map { n in Task { await page(n) } }
+                for t in tasks where !done && !failed {
+                    guard let p = await t.value, !(work?.expired ?? false) else { failed = true; break }
+                    for s in p.sessions { c.sessions[s.id] = s }
+                    read += 1
+                    done = reachedEnough(p.sessions)
+                    reading(read, first.pages)
+                    work?.update(read, of: first.pages, "Reading \(read) of \(first.pages)")
+                }
+            }
+        }
+        // A first read of many pages carries on in the background.
+        if !covered && first.pages > 5 {
+            await BackgroundWork.run("Year in Review", "Reading 1 of \(first.pages)") { await rest($0) }
+        } else {
+            await rest(nil)
+        }
+        // Half read, the newest would skip what's missing next time: kept as it was.
+        if !failed {
+            if read >= first.pages { c.from = .distantPast } else if !covered { c.from = min(c.from, from) }
+            try? JSONEncoder().encode(c).write(to: cacheFile, options: .atomic)
+        }
+        return build(year: year, c.sessions.values, library: library)
+    }
+
+    private static func build(year: Int, _ sessions: some Sequence<Listened>, library: LibraryStore) -> YearReview? {
+        var r = YearReview(year: year)
+        let cal = Self.calendar, dayFormat = Self.dayFormat
+        guard let from = start(year), let to = start(year + 1) else { return nil }
         var perBook: [String: Double] = [:], titles: [String: String] = [:], authorsOf: [String: String] = [:]
         var perDay: [String: Double] = [:], firstSession: [String: Date] = [:]
-        var page = 0
-        pages: while page < 200 {
-            guard let root = try? await API.shared.getJSON("/api/me/listening-sessions?itemsPerPage=100&page=\(page)") as? JSON else {
-                if page == 0 { return nil } else { break }
-            }
-            let sessions = root.objs("sessions")
-            if sessions.isEmpty { break }
-            for s in sessions {
-                let day = s.str("date").flatMap { dayFormat.date(from: $0) }
-                    ?? (s.num("startedAt").map { Date(timeIntervalSince1970: $0 / 1000) })
-                guard let day else { continue }
-                // Newest first: past the year's start, done.
-                if day < from { break pages }
-                guard day < to, let id = s.str("libraryItemId") else { continue }
-                let sec = s.num("timeListening") ?? 0
-                guard sec > 0 else { continue }
-                perBook[id, default: 0] += sec
-                perDay[dayFormat.string(from: day), default: 0] += sec
-                r.perMonthSec[cal.component(.month, from: day) - 1] += sec
-                if titles[id] == nil { titles[id] = s.str("displayTitle") }
-                if authorsOf[id] == nil { authorsOf[id] = s.str("displayAuthor") }
-                if (firstSession[id] ?? .distantFuture) > day { firstSession[id] = day }
-            }
-            let pages = Int(root.num("numPages") ?? 1)
-            page += 1
-            if page >= pages { break }
+        for s in sessions {
+            guard let day = dayFormat.date(from: s.day), day >= from, day < to, s.sec > 0 else { continue }
+            let id = s.item, sec = s.sec
+            perBook[id, default: 0] += sec
+            perDay[s.day, default: 0] += sec
+            r.perMonthSec[cal.component(.month, from: day) - 1] += sec
+            if titles[id] == nil { titles[id] = s.title }
+            if authorsOf[id] == nil { authorsOf[id] = s.author }
+            if (firstSession[id] ?? .distantFuture) > day { firstSession[id] = day }
         }
 
         r.totalSec = perBook.values.reduce(0, +)
@@ -118,6 +189,8 @@ struct YearInReviewView: View {
     @State private var year = YearReview.calendar.component(.year, from: Date())
     @State private var review: YearReview?
     @State private var failed = false
+    /// Pages of sessions read, of how many.
+    @State private var reading: (done: Int, total: Int)?
     @State private var card: Image?
     /// The month bars grow in once the year is shown.
     @State private var grown = false
@@ -126,6 +199,7 @@ struct YearInReviewView: View {
         ScrollView {
             if let r = review {
                 VStack(alignment: .leading, spacing: 18) {
+                    if let p = reading, p.total > 1 { readingProgress(p) }
                     YearCard(review: r).padding(.top, 4)
                     if r.totalSec > 0 {
                         months(r)
@@ -143,8 +217,10 @@ struct YearInReviewView: View {
             } else if failed {
                 ContentUnavailableView("Couldn't load \(String(year))", systemImage: "wifi.exclamationmark",
                                        description: Text("Your listening history comes from the server. Check your connection."))
+            } else if let p = reading, p.total > 1 {
+                readingProgress(p).padding(.horizontal, 40).padding(.top, 80)
             } else {
-                ProgressView("Adding up \(String(year))…").padding(.top, 80).frame(maxWidth: .infinity)
+                ProgressView("Reading your listening…").padding(.top, 80).frame(maxWidth: .infinity)
             }
         }
         .kitziBackground()
@@ -169,13 +245,16 @@ struct YearInReviewView: View {
             // The previous year stays (dimmed) until the new one is in: no blank page.
             failed = false
             card = nil
-            guard let r = await YearReview.load(year: year, library: library) else { review = nil; failed = true; return }
-            grown = UIAccessibility.isReduceMotionEnabled
-            withAnimation(.kitzi) { review = r }
-            if !grown {
-                try? await Task.sleep(for: .milliseconds(150))
-                withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) { grown = true }
+            reading = nil
+            // What's on the phone at once, then the server's newer sessions in place.
+            if let r = YearReview.cached(year: year, library: library) { await show(r) }
+            let r = await YearReview.load(year: year, library: library) { reading = ($0, $1) }
+            reading = nil
+            guard let r else {
+                if review?.year != year { review = nil; failed = true }
+                return
             }
+            await show(r)
             // The card as an image, to share: after its cover is in memory (the
             // renderer draws once, and a cover still loading came out grey), and
             // after the page has appeared.
@@ -185,6 +264,24 @@ struct YearInReviewView: View {
             let renderer = ImageRenderer(content: YearCard(review: r).frame(width: 360).padding(12).background(Color(.systemBackground)))
             renderer.scale = 3
             if let ui = renderer.uiImage { card = Image(uiImage: ui) }
+        }
+    }
+
+    /// The bars grow in when the year first appears.
+    private func show(_ r: YearReview) async {
+        let fresh = review?.year != r.year
+        if fresh { grown = UIAccessibility.isReduceMotionEnabled }
+        withAnimation(.kitzi) { review = r }
+        if !grown {
+            try? await Task.sleep(for: .milliseconds(150))
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) { grown = true }
+        }
+    }
+
+    private func readingProgress(_ p: (done: Int, total: Int)) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: Double(p.done), total: Double(p.total))
+            Text("Reading your listening… \(p.done) of \(p.total)").font(.caption).foregroundStyle(.secondary)
         }
     }
 

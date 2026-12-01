@@ -45,6 +45,7 @@
 		5DC716B311236E5E22022F0A /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ED42EFD9E66D92E3D2A0058 /* SearchView.swift */; };
 		5F24C94B4FD0C9C8794A181C /* PositionRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83398FC06B7ABF239A38FEF5 /* PositionRulesTests.swift */; };
 		6AB03F4B24DD9B19833908A9 /* JSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA017E8671702DE6E2FE5AF8 /* JSON.swift */; };
+		703FA67891352E8D003E96E7 /* BackgroundWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C5FA711787A098537D0ED5 /* BackgroundWork.swift */; };
 		742CF2052333F40E8E36AEA5 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30500DE3FF2BAE76405E0B3 /* LibraryStore.swift */; };
 		747428F1AFE58924BF05B111 /* PositionRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9B2F4EE56E58CE0787C7B01 /* PositionRules.swift */; };
 		775DEB3B1EAD48860B3839EF /* WatchDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B7EBEAB245D281C3B4A1BD5 /* WatchDownloads.swift */; };
@@ -256,6 +257,7 @@
 		DAF0BAB7454F6516BCF5E96E /* ImageLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLoader.swift; sourceTree = "<group>"; };
 		DCA35E62EA2D0EB2AC73B392 /* FindBookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindBookView.swift; sourceTree = "<group>"; };
 		E01E59579F9B77BC3368F25C /* BookDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDetailView.swift; sourceTree = "<group>"; };
+		E1C5FA711787A098537D0ED5 /* BackgroundWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundWork.swift; sourceTree = "<group>"; };
 		E20FBF7E7C2175EFA483390F /* KitziWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KitziWatchApp.swift; sourceTree = "<group>"; };
 		E26E48E7C3877EE54574F780 /* DownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadsView.swift; sourceTree = "<group>"; };
 		E6C5C51DF500712E2947DD67 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -392,6 +394,7 @@
 				3CA997A1E9955DBC2F020A59 /* Achew.swift */,
 				AACA4CF87524A94015FDE07E /* API.swift */,
 				C4FC1DAA5AA2D97D229DA5CB /* AudibleRating.swift */,
+				E1C5FA711787A098537D0ED5 /* BackgroundWork.swift */,
 				870493EDF14EC8348736B15D /* CoverCrops.swift */,
 				DAF0BAB7454F6516BCF5E96E /* ImageLoader.swift */,
 				DA017E8671702DE6E2FE5AF8 /* JSON.swift */,
@@ -848,6 +851,7 @@
 				2FAA57D13F60125E6522B23C /* AudibleRating.swift in Sources */,
 				D48A9006AAA422BAA917B82E /* AudioEffects.swift in Sources */,
 				33BB27110FA4E401BC5D3701 /* AuthorsView.swift in Sources */,
+				703FA67891352E8D003E96E7 /* BackgroundWork.swift in Sources */,
 				975699FDCEBAC503DE05FD76 /* BookDetailView.swift in Sources */,
 				F79C3A0437E740B3C1CF6ACB /* Components.swift in Sources */,
 				4BF39F087DB807B551AC0F59 /* Countly.swift in Sources */,
@@ -1046,7 +1050,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 411;
+				CURRENT_PROJECT_VERSION = 412;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 57L2ULXB7Z;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1067,7 +1071,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 2.0.411;
+				MARKETING_VERSION = 2.0.412;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1186,7 +1190,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 411;
+				CURRENT_PROJECT_VERSION = 412;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 57L2ULXB7Z;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1201,7 +1205,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
-				MARKETING_VERSION = 2.0.411;
+				MARKETING_VERSION = 2.0.412;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

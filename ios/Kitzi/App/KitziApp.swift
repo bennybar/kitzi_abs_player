@@ -51,16 +51,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     // Shown while the app is open too.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
     }
 
-    /// Tapped: open what it's about.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /// Tapped: open what it's about. The completion handler on the main thread:
+    /// the async form of this method finished on a background thread, which UIKit
+    /// asserts against (the app crashed on every tap).
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
         var plain: [String: String] = [:]
         for (k, v) in info { if let k = k as? String, let v = v as? String { plain[k] = v } }
-        await MainActor.run { NotificationRoute.shared.handle(plain) }
+        // (UIKit's handler isn't Sendable; it's only called once, on the main thread.)
+        nonisolated(unsafe) let done = completionHandler
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { NotificationRoute.shared.handle(plain) }
+            done()
+        }
     }
 
     /// iOS relaunched us for finished background downloads.

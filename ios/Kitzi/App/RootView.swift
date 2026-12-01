@@ -155,6 +155,14 @@ struct MainView: View {
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "shelfarrtest" { await ShelfarrTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "audibletest" { await AudibleTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "radarnotify" { await RadarTests.notify(); return }
+            // A "Ready to listen" tap for a library book, as the notification delegate routes it.
+            if let t = ProcessInfo.processInfo.environment["KITZI_TEST_READY"] {
+                try? await Task.sleep(for: .seconds(4))
+                NotificationRoute.shared.handle(["open": "book", "title": t])
+                return
+            }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "yeartest" { await YearTests.run(); return }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "worktest" { await WorkTests.run(); return }
             // KITZI_TEST_OPEN=coldresume: let the launch auto-load the last book, wait
             // 25 s (the test moves it on the server), then resume 8 s and pause.
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "coldresume" {
@@ -359,6 +367,7 @@ struct LoginView: View {
             Achew.shared.clear()
             Radar.shared.followedNarrators = []
             SeriesSweep.shared.clearLog()
+            try? FileManager.default.removeItem(at: YearReview.cacheFile)
         }
         Store.set(account, "last_account")
         await LibraryStore.shared.ensureLibrary()

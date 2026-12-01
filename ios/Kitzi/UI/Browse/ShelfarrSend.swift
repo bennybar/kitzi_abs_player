@@ -197,17 +197,20 @@ struct ShelfarrBulkRequest: View {
         var sent = 0, notFound = 0, failed = 0, why: String?
         toPick = []
         summary = nil
-        for (i, b) in list.enumerated() {
-            progress = (i, list.count)
-            do {
-                switch try await Shelfarr.shared.sendIfExact(b) {
-                case .sent: sent += 1
-                case .choose(let results): toPick.append(ShelfarrSend.Pick(book: b, results: results))
-                case .notFound: notFound += 1
+        await BackgroundWork.run("Requesting on Shelfarr", "\(list.count) books") { work in
+            for (i, b) in list.enumerated() where !work.expired {
+                progress = (i, list.count)
+                work.update(i, of: list.count, "\(i + 1) of \(list.count)")
+                do {
+                    switch try await Shelfarr.shared.sendIfExact(b) {
+                    case .sent: sent += 1
+                    case .choose(let results): toPick.append(ShelfarrSend.Pick(book: b, results: results))
+                    case .notFound: notFound += 1
+                    }
+                } catch {
+                    failed += 1
+                    why = error.localizedDescription
                 }
-            } catch {
-                failed += 1
-                why = error.localizedDescription
             }
         }
         progress = nil

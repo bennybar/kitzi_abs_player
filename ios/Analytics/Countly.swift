@@ -79,10 +79,7 @@ final class Countly: NSObject {
         // Registered even when switched off (each checks the switch when it runs):
         // it can be switched on later in this launch.
         Self.previousHandler = NSGetUncaughtExceptionHandler()
-        NSSetUncaughtExceptionHandler { e in
-            Countly.writeCrash(e)
-            Countly.previousHandler?(e)
-        }
+        NSSetUncaughtExceptionHandler(Self.exceptionHandler())
         #if canImport(MetricKit)
         MXMetricManager.shared.add(self)
         #endif
@@ -323,6 +320,16 @@ final class Countly: NSObject {
     }
 
     /// The uncaught exception, written to a file: it's sent on the next launch.
+    /// Built outside the main actor: an exception can be raised on any thread, and a
+    /// closure made in start() would be main-actor isolated (its check crashed the
+    /// app on top of the exception).
+    nonisolated private static func exceptionHandler() -> @convention(c) (NSException) -> Void {
+        { e in
+            Countly.writeCrash(e)
+            Countly.previousHandler?(e)
+        }
+    }
+
     nonisolated private static func writeCrash(_ e: NSException) {
         guard UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true else { return }
         let info = Bundle.main.infoDictionary
