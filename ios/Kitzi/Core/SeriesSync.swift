@@ -5,18 +5,27 @@ import Foundation
 /// match. Series the server has that Audible doesn't list (a collection of
 /// your own) are kept.
 enum SeriesSync {
-    struct Entry: Hashable { var name: String; var sequence: String? }
+    struct Entry: Hashable, Codable {
+        var name: String
+        var sequence: String?
+        /// "The Expanse #3".
+        var label: String { sequence.map { "\(name) #\($0)" } ?? name }
+    }
 
     /// What would change for a book: the server's series now, and after.
     struct Change: Hashable {
         var before: [Entry]
         var after: [Entry]
+        /// Audible's own series for the book (what `after` was merged from).
+        var audible: [Entry] = []
         /// "The Titan Trilogy #1", or "Expanse #3 → The Expanse #3".
-        var summary: String {
-            let label = { (e: Entry) in e.sequence.map { "\(e.name) #\($0)" } ?? e.name }
+        var summary: String { Self.summary(before, after) }
+
+        static func summary(_ before: [Entry], _ after: [Entry]) -> String {
             let gone = before.filter { !after.contains($0) }, new = after.filter { !before.contains($0) }
-            if gone.isEmpty { return new.map(label).joined(separator: ", ") }
-            return gone.map(label).joined(separator: ", ") + " → " + new.map(label).joined(separator: ", ")
+            if gone.isEmpty { return new.map(\.label).joined(separator: ", ") }
+            if new.isEmpty { return gone.map(\.label).joined(separator: ", ") + " → no series" }
+            return gone.map(\.label).joined(separator: ", ") + " → " + new.map(\.label).joined(separator: ", ")
         }
     }
 
@@ -87,7 +96,7 @@ enum SeriesSync {
             guard let asin = asinOf[b.id], let audible = series[asin], !audible.isEmpty else { continue }
             let server = entries(b)
             let after = merge(server: server, audible: audible)
-            if !same(server, after) { out[b.id] = Change(before: server, after: after) }
+            if !same(server, after) { out[b.id] = Change(before: server, after: after, audible: audible) }
         }
         return out
     }
@@ -125,9 +134,20 @@ enum SeriesSync {
         guard let audible = await audibleSeries([asin.uppercased()])[asin.uppercased()], !audible.isEmpty else {
             return "Audible doesn't list \(book.title) in a series (in your library's language)."
         }
-        guard let server = await serverSeries(book.id) else { return "Couldn't reach the server." }
-        let after = merge(server: server.map(\.entry), audible: audible)
-        if same(server.map(\.entry), after) { return nil }
+        return await save(book.id) { merge(server: $0, audible: audible) }.error
+    }
+
+    /// What a save did: the series before and after (nil before: the server
+    /// couldn't be read), and why it failed (nil: saved, or nothing to change).
+    struct Saved { var before: [Entry]?; var after: [Entry]; var error: String? }
+
+    /// Reads the book's series from the server, makes them `change($0)` and
+    /// saves that when it differs.
+    static func save(_ id: String, _ change: ([Entry]) -> [Entry]) async -> Saved {
+        guard let server = await serverSeries(id) else { return Saved(before: nil, after: [], error: "Couldn't reach the server.") }
+        let before = server.map(\.entry)
+        let after = change(before)
+        if same(before, after) { return Saved(before: before, after: after, error: nil) }
         // A series the server has under the same name keeps its id; a new or
         // renamed one goes by name (the server finds it, or makes it). Renaming
         // by id would rename the series for every book in it.
@@ -136,14 +156,14 @@ enum SeriesSync {
             if let id = server.first(where: { $0.entry.name == e.name })?.id { o["id"] = id }
             return o
         }
-        guard let (code, _) = try? await API.shared.send("/api/items/\(book.id)/media", method: "PATCH",
+        guard let (code, _) = try? await API.shared.send("/api/items/\(id)/media", method: "PATCH",
                                                           body: ["metadata": ["series": payload]]) else {
-            return "Couldn't reach the server."
+            return Saved(before: before, after: after, error: "Couldn't reach the server.")
         }
         switch code {
-        case 200..<300: return nil
-        case 403: return "Your account isn't allowed to edit books on this server."
-        default: return "The server didn't take it (\(code))."
+        case 200..<300: return Saved(before: before, after: after, error: nil)
+        case 403: return Saved(before: before, after: after, error: "Your account isn't allowed to edit books on this server.")
+        default: return Saved(before: before, after: after, error: "The server didn't take it (\(code)).")
         }
     }
 
@@ -156,7 +176,7 @@ enum SeriesSync {
     }
 
     /// The same series and numbers ("3" and "3.0" are the same number).
-    private static func same(_ a: [Entry], _ b: [Entry]) -> Bool {
+    static func same(_ a: [Entry], _ b: [Entry]) -> Bool {
         guard a.count == b.count else { return false }
         return zip(a, b).allSatisfy { x, y in
             x.name == y.name && (x.sequence.flatMap(Double.init) == y.sequence.flatMap(Double.init) || x.sequence == y.sequence)

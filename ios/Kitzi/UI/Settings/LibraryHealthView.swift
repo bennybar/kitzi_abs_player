@@ -66,6 +66,13 @@ struct LibraryHealthView: View {
     var body: some View {
         let groups = found.map { i, books in (i, books.filter { !done.contains(key($0, i)) }) }
         List {
+            Section {
+                NavigationLink { SeriesSweepView() } label: {
+                    Label("Sweep Series with Audible", systemImage: "arrow.triangle.2.circlepath")
+                }
+            } footer: {
+                Text("The whole library at once: every difference asked a series at a time, with a log you can undo from.")
+            }
             if seriesChanges == nil {
                 HStack(spacing: 10) {
                     ProgressView()

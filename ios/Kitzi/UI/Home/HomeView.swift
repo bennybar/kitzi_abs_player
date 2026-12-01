@@ -71,6 +71,7 @@ struct HomeView: View {
                 switch s {
                 case .yearReview: YearInReviewView()
                 case .health: LibraryHealthView()
+                case .sweep: SeriesSweepView().task { SeriesSweep.shared.scan() }
                 }
             }
             #endif
@@ -133,6 +134,7 @@ struct HomeView: View {
                 }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "yearreview" { path.append(DebugScreen.yearReview) }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "health" { path.append(DebugScreen.health) }
+                if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "sweep" { path.append(DebugScreen.sweep) }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "narrators" {
                     path.append(BrowseRoute.narrators)
                 }
@@ -358,5 +360,5 @@ struct BookListView: View {
 
 #if DEBUG
 /// Test hook screens (simulator screenshots).
-enum DebugScreen: Hashable { case yearReview, health }
+enum DebugScreen: Hashable { case yearReview, health, sweep }
 #endif
