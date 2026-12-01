@@ -270,7 +270,8 @@ struct BookDetailView: View {
                         // none yet, the hint about them goes last.
                         if !bookmarks.isEmpty { bookmarksCard.padding(.bottom, 18) }
                         // (Also for a book the server has no series for: Audible's is used.)
-                        if settings.seriesMissing { NextInSeriesCard(book: b) }
+                        // The whole series (yours and Audible's missing ones), with Shelfarr for the next.
+                        if settings.seriesMissing { SeriesStripCard(book: b) }
                         if settings.audibleReviews { LibraryBookReviews(book: b) }
                         if settings.similarBooks { SimilarBooksRow(book: b) }
                         if bookmarks.isEmpty { bookmarksCard }

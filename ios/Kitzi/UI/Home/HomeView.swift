@@ -337,13 +337,15 @@ struct BookListView: View {
     let books: [Book]
     /// A series' page: also lists its books on Audible that aren't here.
     var series: String? = nil
+    var ref: AudibleBook.SeriesRef? = nil
+    var language: String? = nil
     @Environment(AppSettings.self) private var settings
     @Namespace private var zoom
     var body: some View {
         List {
             if let series, settings.seriesMissing {
                 // The whole series in order: yours and the ones that aren't here.
-                SeriesLadder(series: series, books: books)
+                SeriesLadder(series: series, books: books, ref: ref, language: language)
             } else {
                 ForEach(books) { b in
                     ZoomBookLink(book: b, source: "list-\(b.id)") { ListBookRow(book: b, zoomID: "list-\(b.id)") }

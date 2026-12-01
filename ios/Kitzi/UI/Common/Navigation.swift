@@ -1,7 +1,12 @@
 import SwiftUI
 
 /// A series by name, as a navigation value.
-struct SeriesRoute: Hashable { let name: String }
+struct SeriesRoute: Hashable {
+    let name: String
+    /// Audible's series, for one the server doesn't have (from a book's page).
+    var ref: AudibleBook.SeriesRef? = nil
+    var language: String? = nil
+}
 
 extension View {
     /// The shared push destinations — an author (String) and a series — so their
@@ -26,7 +31,7 @@ private struct KitziDestinations: ViewModifier {
             .navigationDestination(for: WhatNextRoute.self) { _ in WhatNextView().countlyView("What Next") }
             .navigationDestination(for: SeriesRoute.self) { r in
                 BookListView(title: r.name, books: library.series().first { $0.name == r.name }?.books
-                    ?? library.books.filter { $0.series == r.name }, series: r.name)
+                    ?? library.books.filter { $0.series == r.name }, series: r.name, ref: r.ref, language: r.language)
                 .countlyView("Series Books")
             }
     }

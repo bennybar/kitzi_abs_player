@@ -120,6 +120,21 @@ extension AudibleCatalog {
         return nil
     }
 
+    /// A library book's series on Audible: the server's series (found on Audible),
+    /// else Audible's own from the book's match (a book the server has no series
+    /// for). Its name, the Audible series, and the book's number in it.
+    static func seriesOf(_ book: Book, in library: LibraryStore) async -> (name: String, ref: AudibleBook.SeriesRef, language: String?, number: Double)? {
+        if let name = book.series, let n = book.seriesSequence {
+            let inSeries = library.books.filter { $0.series == name }.sorted { ($0.seriesSequence ?? 0) < ($1.seriesSequence ?? 0) }
+            guard let f = try? await series(named: name, books: [book] + inSeries.filter { $0.id != book.id }) else { return nil }
+            return (name, f.ref, f.language, n)
+        }
+        guard let asin = await AudibleRating.shared.asin(for: book),
+              let p = try? await product(asin), let ref = p.seriesRefs.first,
+              let n = numbers(ref.sequence).first else { return nil }
+        return (ref.title, ref, p.language, n)
+    }
+
     /// Every book of an Audible series, in series order, in `language` if given.
     static func seriesBooks(_ series: AudibleBook.SeriesRef, language: String?) async throws -> [AudibleBook] {
         let rels = try await get(URL(string: "https://api.audible.com/1.0/catalog/products/\(series.asin)?response_groups=relationships")!, ttl: 86400)
@@ -342,23 +357,29 @@ struct AudibleReviewsCard: View {
 struct SeriesLadder: View {
     let series: String
     let books: [Book]
+    /// Audible's series when it's known already (a series the server doesn't have).
+    var ref: AudibleBook.SeriesRef? = nil
+    var language: String? = nil
     @Environment(LibraryStore.self) private var library
     @State private var missing: [(book: AudibleBook, number: Double?)]?
+    /// Your books Audible puts in this series that the server doesn't.
+    @State private var alsoMine: [(book: Book, number: Double?)] = []
     @State private var done = false
 
     private enum Rung: Identifiable {
-        case mine(Book), missing(AudibleBook, Double?)
+        case mine(Book, Double?), missing(AudibleBook, Double?)
         var id: String {
-            switch self { case .mine(let b): "m-" + b.id; case .missing(let b, _): "a-" + b.asin }
+            switch self { case .mine(let b, _): "m-" + b.id; case .missing(let b, _): "a-" + b.asin }
         }
         var number: Double {
-            switch self { case .mine(let b): b.seriesSequence ?? 9999; case .missing(_, let n): n ?? 9999 }
+            switch self { case .mine(_, let n): n ?? 9999; case .missing(_, let n): n ?? 9999 }
         }
     }
 
     private var rungs: [Rung] {
         // Stable: yours before Audible's at the same number, yours in their own order.
-        let all = books.map(Rung.mine) + (missing ?? []).map { Rung.missing($0.book, $0.number) }
+        let all = books.map { Rung.mine($0, $0.seriesSequence) } + alsoMine.map { Rung.mine($0.book, $0.number) }
+            + (missing ?? []).map { Rung.missing($0.book, $0.number) }
         return all.enumerated().sorted { ($0.element.number, $0.offset) < ($1.element.number, $1.offset) }.map(\.element)
     }
 
@@ -367,8 +388,9 @@ struct SeriesLadder: View {
             if let missing {
                 let out = missing.filter { ($0.book.releaseDay ?? .distantPast) <= Date() }.count
                 let coming = missing.count - out
+                let have = books.count + alsoMine.count
                 Label(missing.isEmpty ? "You have every book in this series"
-                      : ["You have \(books.count) of \(books.count + out)", coming > 0 ? "\(coming) coming" : nil].compactMap { $0 }.joined(separator: " · "),
+                      : ["You have \(have) of \(have + out)", coming > 0 ? "\(coming) coming" : nil].compactMap { $0 }.joined(separator: " · "),
                       systemImage: missing.isEmpty ? "checkmark.seal" : "books.vertical")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     .listRowSeparator(.hidden)
@@ -377,7 +399,7 @@ struct SeriesLadder: View {
             }
             ForEach(rungs) { r in
                 switch r {
-                case .mine(let b):
+                case .mine(let b, _):
                     ZoomBookLink(book: b, source: "list-\(b.id)") { ListBookRow(book: b, zoomID: "list-\(b.id)") }
                         .bookContextMenu(b)
                 case .missing(let b, _):
@@ -398,11 +420,22 @@ struct SeriesLadder: View {
         .task(id: series) {
             guard missing == nil else { return }
             defer { done = true }
-            guard let found = try? await AudibleCatalog.series(named: series, books: books),
+            var found = ref.map { (ref: $0, language: language) }
+            if found == nil { found = try? await AudibleCatalog.series(named: series, books: books) }
+            guard let found,
                   let all = try? await AudibleCatalog.seriesBooks(found.ref, language: found.language) else { return }
+            // Yours that the server doesn't list in this series (Audible does).
+            let listed = Set(books.map(\.id))
+            var extra: [(book: Book, number: Double?)] = []
+            for b in all {
+                if let mine = library.match(b), !listed.contains(mine.id), !extra.contains(where: { $0.book.id == mine.id }) {
+                    extra.append((mine, AudibleCatalog.numbers(b.seriesRefs.first { $0.asin == found.ref.asin }?.sequence).first))
+                }
+            }
+            alsoMine = extra
             // Not already here: by ASIN or title, or by its number in the series
             // (another edition of a book that's here; a box set of books that are).
-            let owned = Set(books.compactMap(\.seriesSequence))
+            let owned = Set(books.compactMap(\.seriesSequence) + extra.compactMap(\.number))
             var seen = Set<Double>()
             // Audible dates what it has no date for in the far future (1 Jan 2200).
             let horizon = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? .distantFuture
@@ -586,25 +619,9 @@ struct NextInSeriesCard: View {
             next = nil
             looked = false
             defer { looked = true }
-            let found: (ref: AudibleBook.SeriesRef, language: String?)
-            let current: Double
-            if let name = book.series, let n = book.seriesSequence {
-                let inSeries = library.books.filter { $0.series == name }.sorted { ($0.seriesSequence ?? 0) < ($1.seriesSequence ?? 0) }
-                guard let f = try? await AudibleCatalog.series(named: name, books: [book] + inSeries.filter { $0.id != book.id }) else { return }
-                found = f
-                current = n
-                seriesName = name
-            } else {
-                // No series (or no number) on the server: Audible's own, from the
-                // book's Audible match.
-                guard let asin = await AudibleRating.shared.asin(for: book),
-                      let product = try? await AudibleCatalog.product(asin),
-                      let ref = product.seriesRefs.first,
-                      let n = AudibleCatalog.numbers(ref.sequence).first else { return }
-                found = (ref, product.language)
-                current = n
-                seriesName = ref.title
-            }
+            guard let s = await AudibleCatalog.seriesOf(book, in: library) else { return }
+            let found = (ref: s.ref, language: s.language), current = s.number
+            seriesName = s.name
             guard let all = try? await AudibleCatalog.seriesBooks(found.ref, language: found.language) else { return }
             // The first single book numbered after this one (not a box set).
             let horizon = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? .distantFuture
@@ -646,6 +663,150 @@ struct NextInSeriesCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+// MARK: the series on a book's page
+
+/// On a book's page: its whole series as a strip of covers in order (yours, the
+/// one you're on ringed, and Audible's missing or coming ones dimmed), "You
+/// have 2 of 3", the full series page, and Send to Shelfarr for the next one
+/// when it's missing. The server's series, else Audible's.
+struct SeriesStripCard: View {
+    let book: Book
+    @Environment(LibraryStore.self) private var library
+    @State private var series: (name: String, ref: AudibleBook.SeriesRef, language: String?, number: Double)?
+    @State private var slots: [Slot] = []
+    @State private var looked = false
+
+    private enum Slot: Identifiable {
+        case mine(Book, Double), missing(AudibleBook, Double)
+        var id: String { switch self { case .mine(let b, _): "m-" + b.id; case .missing(let b, _): "a-" + b.asin } }
+        var number: Double { switch self { case .mine(_, let n), .missing(_, let n): n } }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 0)
+            if !looked, book.series != nil {
+                LoadingBlock(height: 200)
+            } else if let series, slots.count > 1 {
+                card(series)
+            }
+        }
+        .padding(.bottom, looked && (series == nil || slots.count < 2) ? 0 : 18)
+        .animation(.kitzi, value: looked)
+        .task(id: book.id) { await load() }
+    }
+
+    private func card(_ s: (name: String, ref: AudibleBook.SeriesRef, language: String?, number: Double)) -> some View {
+        let mine = slots.filter { if case .mine = $0 { true } else { false } }.count
+        let coming = slots.filter { if case .missing(let b, _) = $0 { (b.releaseDay ?? .distantPast) > Date() } else { false } }.count
+        let missing = slots.count - mine - coming
+        let nextMissing = slots.first { slot in
+            if case .missing(let b, let n) = slot { n > s.number && (b.releaseDay ?? .distantPast) <= Date() } else { false }
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            NavigationLink(value: SeriesRoute(name: s.name, ref: book.series == nil ? s.ref : nil, language: s.language)) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Series").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(s.name).font(.headline).lineLimit(1)
+                        Text(["Book \(AudibleCatalog.label(s.number))", "You have \(mine) of \(mine + missing)", missing > 0 ? "\(missing) missing" : nil, coming > 0 ? "\(coming) coming" : nil]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(missing > 0 ? Color.accentColor : .secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(slots) { slot in tile(slot).id(slot.id) }
+                    }
+                    .padding(.vertical, 3)
+                }
+                // The book you're on in view.
+                .onAppear { proxy.scrollTo("m-" + book.id, anchor: .center) }
+            }
+            if case .missing(let next, let n)? = nextMissing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Next: Book \(AudibleCatalog.label(n)) · \(next.title)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    ShelfarrSendButton(book: next, compact: true)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    @ViewBuilder private func tile(_ slot: Slot) -> some View {
+        switch slot {
+        case .mine(let b, let n):
+            NavigationLink(value: b) {
+                VStack(alignment: .leading, spacing: 4) {
+                    CoverImage(book: b).frame(width: 76, height: 76)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            if b.id == book.id {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.accentColor, lineWidth: 3)
+                            }
+                        }
+                    Text("#\(AudibleCatalog.label(n))").font(.caption2.weight(.bold)).foregroundStyle(b.id == book.id ? Color.accentColor : .secondary)
+                }
+                .frame(width: 76, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(b.id == book.id)
+        case .missing(let a, let n):
+            let coming = (a.releaseDay ?? .distantPast) > Date()
+            NavigationLink(value: a) {
+                VStack(alignment: .leading, spacing: 4) {
+                    AudibleCover(url: a.thumbURL, size: 76)
+                        .opacity(0.45)
+                        .overlay(alignment: .bottom) {
+                            Text(coming ? "Coming" : "Missing").font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(.bottom, 5)
+                        }
+                    Text("#\(AudibleCatalog.label(n))").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+                .frame(width: 76, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func load() async {
+        looked = false
+        defer { looked = true }
+        guard let s = await AudibleCatalog.seriesOf(book, in: library),
+              let all = try? await AudibleCatalog.seriesBooks(s.ref, language: s.language) else { series = nil; slots = []; return }
+        // Yours: the server's series, plus books Audible puts in it.
+        var byNumber: [Double: Slot] = [:]
+        if let name = book.series {
+            for b in library.books where b.series == name { if let n = b.seriesSequence { byNumber[n] = .mine(b, n) } }
+        }
+        byNumber[s.number] = .mine(book, s.number)
+        let horizon = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? .distantFuture
+        for a in all {
+            // Single numbered books only (a box set would duplicate its numbers), within reach.
+            let ns = AudibleCatalog.numbers(a.seriesRefs.first { $0.asin == s.ref.asin }?.sequence)
+            guard ns.count == 1, (a.releaseDay ?? .distantPast) < horizon else { continue }
+            let n = ns[0]
+            if let mine = library.match(a) {
+                if case .missing? = byNumber[n] { byNumber[n] = .mine(mine, n) } else if byNumber[n] == nil { byNumber[n] = .mine(mine, n) }
+            } else if byNumber[n] == nil {
+                byNumber[n] = .missing(a, n) // the most-rated edition comes first
+            }
+        }
+        series = s
+        withAnimation(.kitzi) { slots = byNumber.values.sorted { $0.number < $1.number } }
     }
 }
 
