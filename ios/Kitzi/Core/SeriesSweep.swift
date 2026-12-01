@@ -17,11 +17,26 @@ final class SeriesSweep {
         var id: String { book.id }
     }
 
+    enum Kind: Int, CaseIterable { case rename, numbers, add
+        var title: String { ["Renamed", "Book Numbers", "New Series"][rawValue] }
+        var icon: String { ["character.cursor.ibeam", "number", "plus.circle"][rawValue] }
+    }
+
     /// The books with the same disagreement ("Space Team Universe → Space Team Saga").
     struct Group: Identifiable {
         let id: String
         let title: String
+        let kind: Kind
+        /// The series as they are, and as Audible has them ("No series" when none).
+        let from: String
+        let to: String
         var items: [Item]
+        /// Nil: not answered; else every book's answer when they agree.
+        var answer: Bool? {
+            let a = Set(items.map(\.accept))
+            return a.count == 1 ? a.first! : nil
+        }
+        var answered: Bool { items.allSatisfy { $0.accept != nil } }
     }
 
     /// One series spelled more than one way across the library; `chosen` nil leaves them as they are.
@@ -42,6 +57,8 @@ final class SeriesSweep {
         /// Nil: saved.
         var error: String?
         var undone = false
+        /// The sweep it was part of (Undo All for that sweep).
+        var sweep: UUID?
         var line: String {
             let what = SeriesSync.Change.summary(before, after)
             let when = at.formatted(date: .abbreviated, time: .shortened)
@@ -52,6 +69,8 @@ final class SeriesSweep {
     enum Phase: Equatable { case idle, scanning, review, applying(done: Int, total: Int), finished(saved: Int, failed: Int) }
 
     private(set) var phase: Phase = .idle
+    /// The book being saved (the progress screen shows it).
+    private(set) var current: Book?
     var groups: [Group] = []
     var spellings: [Spelling] = []
     private(set) var log: [LogEntry] = []
@@ -86,14 +105,18 @@ final class SeriesSweep {
             for b in library.books {
                 guard let c = changes[b.id] else { continue }
                 let from = c.before.first?.name, to = c.after.first?.name ?? ""
-                let (key, title): (String, String) = switch from {
-                case nil: ("+" + to, "No series → \(to)")
-                case to: ("#" + to, "\(to): book numbers")
-                default: ("\(from!)→\(to)", "\(from!) → \(to)")
+                let (key, title, kind): (String, String, Kind) = switch from {
+                case nil: ("+" + to, "No series → \(to)", .add)
+                case to: ("#" + to, "\(to): book numbers", .numbers)
+                default: ("\(from!)→\(to)", "\(from!) → \(to)", .rename)
                 }
-                byKey[key, default: Group(id: key, title: title, items: [])].items.append(Item(book: b, change: c))
+                byKey[key, default: Group(id: key, title: title, kind: kind, from: from ?? "No series", to: to, items: [])]
+                    .items.append(Item(book: b, change: c))
             }
-            groups = byKey.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            // Renames first (the ones that most need a look), then numbers, then new series.
+            groups = byKey.values.sorted {
+                $0.kind != $1.kind ? $0.kind.rawValue < $1.kind.rawValue : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
             spellings = Self.spellings(library.books, changes)
             phase = .review
             #if DEBUG
@@ -148,6 +171,17 @@ final class SeriesSweep {
 
     func answerAll(_ accept: Bool) { for g in groups.indices { answer(group: groups[g].id, accept) } }
 
+    func answerAll(_ kind: Kind, _ accept: Bool) { for g in groups.indices where groups[g].kind == kind { answer(group: groups[g].id, accept) } }
+
+    func choose(spelling: String, _ name: String?) {
+        guard let i = spellings.firstIndex(where: { $0.id == spelling }) else { return }
+        spellings[i].chosen = name
+    }
+
+    /// Books that will change, and books asked about that stay as they are.
+    var changing: Int { groups.flatMap(\.items).filter { $0.accept == true }.count }
+    var keeping: Int { groups.flatMap(\.items).filter { $0.accept != true }.count }
+
     var unanswered: Int { groups.reduce(0) { $0 + $1.items.filter { $0.accept == nil }.count } }
 
     /// The spelling each name becomes (only names that change).
@@ -194,21 +228,24 @@ final class SeriesSweep {
         guard !plan.isEmpty else { phase = .finished(saved: 0, failed: 0); return }
         task?.cancel()
         phase = .applying(done: 0, total: plan.count)
+        let sweep = UUID()
         task = Task {
             var saved = 0, failed = 0
             for (i, p) in plan.enumerated() {
                 if Task.isCancelled { break }
+                current = p.book
                 let r = await SeriesSync.save(p.book.id, p.target)
                 if r.error == nil, let before = r.before, SeriesSync.same(before, r.after) {
                     // Already so on the server: nothing written, nothing logged.
                 } else {
-                    log.append(LogEntry(at: Date(), bookId: p.book.id, title: p.book.title, before: r.before ?? [], after: r.after, error: r.error))
+                    log.append(LogEntry(at: Date(), bookId: p.book.id, title: p.book.title, before: r.before ?? [], after: r.after, error: r.error, sweep: sweep))
                     saveLog()
                     if r.error == nil { saved += 1 } else { failed += 1 }
                 }
                 phase = .applying(done: i + 1, total: plan.count)
             }
             // The library again, with the new series (many books changed: a full sync).
+            current = nil
             await LibraryStore.shared.syncAll()
             groups = []
             spellings = []
@@ -234,6 +271,15 @@ final class SeriesSweep {
             await LibraryStore.shared.refreshNewest()
         }
         return r.error
+    }
+
+    /// Undoes every change of one sweep (newest first). How many couldn't be undone.
+    func undoAll(sweep: UUID) async -> Int {
+        var failed = 0
+        for e in log.reversed() where e.sweep == sweep && e.error == nil && !e.undone {
+            if await undo(e) != nil { failed += 1 }
+        }
+        return failed
     }
 
     /// The log as text, newest first (to share).
