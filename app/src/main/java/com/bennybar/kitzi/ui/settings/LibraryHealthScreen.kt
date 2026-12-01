@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,7 +110,7 @@ private const val QUICK_MATCH = "Quick Match asks your server to fill in what's 
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryHealthScreen(onBack: () -> Unit) {
+fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
     val nav = LocalKitziNav.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -160,15 +161,36 @@ fun LibraryHealthScreen(onBack: () -> Unit) {
             onRefresh = { scope.launch { refreshing = true; Services.books.syncAll(); reload++; refreshing = false } },
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (books != null && seriesChanges != null && groups.all { it.second.isEmpty() }) {
-                BrowseEmptyState(Icons.Default.Verified, "All in order", "Every book has a cover, a description, its narrator, Audible's id and chapters.")
-            } else LazyColumn(
+            LazyColumn(
                 contentPadding = PaddingValues(
                     start = 16.dp, top = 8.dp, end = 16.dp,
                     bottom = 16.dp + com.bennybar.kitzi.LocalMiniPlayerInset.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSweep),
+                    ) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Sync, null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Sweep Series with Audible", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    Text(
+                        "The whole library at once: every difference asked a series at a time, with a log you can undo from.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (books != null && seriesChanges != null && groups.all { it.second.isEmpty() }) {
+                    item {
+                        BrowseEmptyState(Icons.Default.Verified, "All in order", "Every book has a cover, a description, its narrator, Audible's id and chapters.")
+                    }
+                }
                 if (seriesChanges == null) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {

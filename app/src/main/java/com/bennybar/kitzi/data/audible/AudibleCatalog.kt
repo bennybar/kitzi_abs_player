@@ -1,6 +1,7 @@
 package com.bennybar.kitzi.data.audible
 
 import android.content.Context
+import com.bennybar.kitzi.data.Services
 import com.bennybar.kitzi.data.model.arr
 import com.bennybar.kitzi.data.model.int
 import com.bennybar.kitzi.data.model.num
@@ -115,8 +116,9 @@ data class AudibleBook(
 sealed interface SeriesRung {
     val number: Double
 
-    data class Mine(val book: com.bennybar.kitzi.data.model.Book) : SeriesRung {
-        override val number: Double get() = book.seriesSequence ?: 9999.0
+    /** [sequence]: the book's number, the server's unless Audible's is used (a book the server doesn't list in the series). */
+    data class Mine(val book: com.bennybar.kitzi.data.model.Book, val sequence: Double? = book.seriesSequence) : SeriesRung {
+        override val number: Double get() = sequence ?: 9999.0
     }
 
     data class Missing(val book: AudibleBook, val sequence: Double?) : SeriesRung {
@@ -394,9 +396,86 @@ object AudibleCatalog {
         }
     }
 
-    /** Every book of a series in order: yours, and Audible's that aren't here (yours first at the same number). */
-    fun ladder(mine: List<com.bennybar.kitzi.data.model.Book>, missing: List<SeriesRung.Missing>): List<SeriesRung> =
-        (mine.map { SeriesRung.Mine(it) } + missing).sortedBy { it.number }
+    /**
+     * Every book of a series in order: yours ([also]: yours the server doesn't list
+     * in it), and Audible's that aren't here (yours first at the same number).
+     */
+    fun ladder(mine: List<com.bennybar.kitzi.data.model.Book>, also: List<SeriesRung.Mine>, missing: List<SeriesRung.Missing>): List<SeriesRung> =
+        (mine.map { SeriesRung.Mine(it) } + also + missing).sortedBy { it.number }
+
+    /**
+     * Your books Audible puts in the series ([all], with [matches] by ASIN) that
+     * aren't [listed] in it on the server, with Audible's numbers.
+     */
+    fun alsoMine(
+        all: List<AudibleBook>,
+        seriesAsin: String,
+        matches: Map<String, com.bennybar.kitzi.data.model.Book>,
+        listed: Set<String>,
+    ): List<SeriesRung.Mine> {
+        val out = LinkedHashMap<String, SeriesRung.Mine>()
+        for (b in all) {
+            val mine = matches[b.asin] ?: continue
+            if (mine.id !in listed && mine.id !in out) out[mine.id] = SeriesRung.Mine(mine, numbers(sequenceLabel(b, seriesAsin)).firstOrNull())
+        }
+        return out.values.toList()
+    }
+
+    /** A library book's series on Audible ([number]: the book's in it). */
+    data class BookSeries(val name: String, val ref: AudibleBook.SeriesRef, val language: String?, val number: Double)
+
+    /**
+     * A library book's series on Audible: the server's series (found on Audible),
+     * else Audible's own from the book's match (a book the server has no series for).
+     */
+    suspend fun seriesOf(book: com.bennybar.kitzi.data.model.Book): BookSeries? {
+        val name = book.series
+        val n = book.seriesSequence
+        if (name != null && n != null) {
+            val inSeries = Services.books.booksInSeries(name)
+            val (ref, language) = runCatching { seriesFor(name, listOf(book) + inSeries.filter { it.id != book.id }) }.getOrNull() ?: return null
+            return BookSeries(name, ref, language, n)
+        }
+        val asin = AudibleRatingService.asin(book) ?: return null
+        val p = runCatching { product(asin) }.getOrNull() ?: return null
+        val ref = p.seriesRefs.firstOrNull() ?: return null
+        return BookSeries(ref.title, ref, p.language, numbers(ref.sequence).firstOrNull() ?: return null)
+    }
+
+    /**
+     * A book's series as a strip, one book per number in order: yours ([book] at
+     * [number], the server's [inSeries], and library books matched to Audible's
+     * entries, preferred at a number), else Audible's (single-numbered, not dated
+     * more than five years out; the most-rated edition, as [all] comes).
+     */
+    fun strip(
+        book: com.bennybar.kitzi.data.model.Book,
+        number: Double,
+        inSeries: List<com.bennybar.kitzi.data.model.Book>,
+        all: List<AudibleBook>,
+        seriesAsin: String,
+        matches: Map<String, com.bennybar.kitzi.data.model.Book>,
+        today: LocalDate,
+    ): List<SeriesRung> {
+        val byNumber = HashMap<Double, SeriesRung>()
+        for (b in inSeries) b.seriesSequence?.let { byNumber[it] = SeriesRung.Mine(b, it) }
+        byNumber[number] = SeriesRung.Mine(book, number)
+        for (a in all) {
+            val ns = numbers(sequenceLabel(a, seriesAsin))
+            if (ns.size != 1 || farFuture(a, today)) continue
+            val n = ns[0]
+            val mine = matches[a.asin]
+            if (mine != null) {
+                if (byNumber[n] !is SeriesRung.Mine) byNumber[n] = SeriesRung.Mine(mine, n)
+            } else if (n !in byNumber) {
+                byNumber[n] = SeriesRung.Missing(a, n)
+            }
+        }
+        return byNumber.values.sortedBy { it.number }
+    }
+
+    /** A series number as written: "1", "1.5". */
+    fun label(n: Double): String = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
 
     /** Null when Audible answered 404; throws when it couldn't be reached. */
     private suspend fun get(url: String, ttlSec: Long = 0): JsonObject? = withContext(Dispatchers.IO) {

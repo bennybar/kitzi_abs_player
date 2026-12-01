@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -347,6 +349,40 @@ fun BrowseEmptyState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
+        }
+    }
+}
+
+/**
+ * One series' page: its books in order, with Audible's missing ones when that's on.
+ * [ref]/[language]: Audible's series, for one the server doesn't have (opened from
+ * a book's page).
+ */
+@Composable
+fun SeriesBooksScreen(
+    name: String,
+    ref: com.bennybar.kitzi.data.audible.AudibleBook.SeriesRef?,
+    language: String?,
+    onOpenBook: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    var books by remember(name) { mutableStateOf<List<Book>?>(null) }
+    val progressById by remember { Services.books.watchProgress() }.collectAsStateWithLifecycle(emptyMap())
+    LaunchedEffect(name) { books = Services.books.booksInSeries(name).sortedBy { it.seriesSequence ?: 9999.0 } }
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(icon = Icons.Default.AutoStories, title = name, onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp + com.bennybar.kitzi.LocalMiniPlayerInset.current),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Once the library's books are read: the ladder takes them as they are when it asks Audible.
+            val b = books ?: return@Column
+            if (com.bennybar.kitzi.ui.UiPrefsState.seriesMissing.value) {
+                com.bennybar.kitzi.ui.audible.SeriesLadder(name, b, progressById, onOpenBook, ref, language)
+            } else {
+                b.forEach { book -> BookCard(book, progress = progressById[book.id]) { onOpenBook(book.id) } }
+            }
         }
     }
 }

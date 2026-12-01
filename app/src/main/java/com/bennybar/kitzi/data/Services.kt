@@ -45,6 +45,7 @@ object Services {
     lateinit var httpClient: OkHttpClient; private set
 
     private lateinit var appContext: Context
+    val filesDir: java.io.File get() = appContext.filesDir
 
     /** Opens What Next? (the action of "Finished … · What next?"); set by the app's UI. */
     var openWhatNext: () -> Unit = {}

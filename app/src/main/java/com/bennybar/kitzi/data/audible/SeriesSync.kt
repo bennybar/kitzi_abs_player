@@ -5,6 +5,7 @@ import com.bennybar.kitzi.data.model.Book
 import com.bennybar.kitzi.data.model.arr
 import com.bennybar.kitzi.data.model.obj
 import com.bennybar.kitzi.data.model.str
+import kotlinx.serialization.Serializable
 
 /**
  * A book's series as Audible has them, saved to the server: missing ones are
@@ -13,19 +14,29 @@ import com.bennybar.kitzi.data.model.str
  * own) are kept.
  */
 object SeriesSync {
-    data class Entry(val name: String, val sequence: String?)
+    @Serializable
+    data class Entry(val name: String, val sequence: String?) {
+        /** "The Expanse #3". */
+        val label: String get() = sequence?.let { "$name #$it" } ?: name
+    }
 
-    /** What would change for a book: the server's series now, and after. */
-    data class Change(val before: List<Entry>, val after: List<Entry>) {
+    /**
+     * What would change for a book: the server's series now, and after.
+     * [audible]: Audible's own series for the book (what [after] was merged from).
+     */
+    data class Change(val before: List<Entry>, val after: List<Entry>, val audible: List<Entry> = emptyList()) {
         /** "The Titan Trilogy #1", or "Expanse #3 → The Expanse #3". */
-        val summary: String
-            get() {
-                val label = { e: Entry -> e.sequence?.let { "${e.name} #$it" } ?: e.name }
+        val summary: String get() = summary(before, after)
+
+        companion object {
+            fun summary(before: List<Entry>, after: List<Entry>): String {
                 val gone = before.filter { it !in after }
                 val new = after.filter { it !in before }
-                if (gone.isEmpty()) return new.joinToString(", ", transform = label)
-                return gone.joinToString(", ", transform = label) + " → " + new.joinToString(", ", transform = label)
+                if (gone.isEmpty()) return new.joinToString(", ") { it.label }
+                if (new.isEmpty()) return gone.joinToString(", ") { it.label } + " → no series"
+                return gone.joinToString(", ") { it.label } + " → " + new.joinToString(", ") { it.label }
             }
+        }
     }
 
     /**
@@ -114,7 +125,7 @@ object SeriesSync {
             val audible = asinOf[b.id]?.let { series[it] }?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val server = entries(b)
             val after = merge(server, audible)
-            if (same(server, after)) null else b.id to Change(server, after)
+            if (same(server, after)) null else b.id to Change(server, after, audible)
         }.toMap()
     }
 
@@ -132,13 +143,25 @@ object SeriesSync {
         val asin = AudibleRatingService.asin(book)?.uppercase() ?: return "Audible doesn't have ${book.title}."
         val audible = audibleSeries(listOf(asin), mainLanguage(matches()))[asin]?.takeIf { it.isNotEmpty() }
             ?: return "Audible doesn't list ${book.title} in a series (in your library's language)."
-        val server = Services.books.serverSeries(book.id) ?: return "Couldn't reach the server."
-        val after = merge(server.map { it.second }, audible)
-        if (same(server.map { it.second }, after)) return null
+        return save(book.id) { merge(it, audible) }.error
+    }
+
+    /**
+     * What a save did: the series before and after (null before: the server
+     * couldn't be read), and why it failed (null: saved, or nothing to change).
+     */
+    data class Saved(val before: List<Entry>?, val after: List<Entry>, val error: String?)
+
+    /** Reads the book's series from the server, makes them `change(it)` and saves that when it differs. */
+    suspend fun save(itemId: String, change: (List<Entry>) -> List<Entry>): Saved {
+        val server = Services.books.serverSeries(itemId) ?: return Saved(null, emptyList(), "Couldn't reach the server.")
+        val before = server.map { it.second }
+        val after = change(before)
+        if (same(before, after)) return Saved(before, after, null)
         // A series the server has under the same name keeps its id; a new or renamed
         // one goes by name (the server finds it, or makes it). Renaming by id would
         // rename the series for every book in it.
-        return Services.books.saveSeries(book.id, after.map { e -> server.firstOrNull { it.second.name == e.name }?.first to e })
+        return Saved(before, after, Services.books.saveSeries(itemId, after.map { e -> server.firstOrNull { it.second.name == e.name }?.first to e }))
     }
 
     /** The same series and numbers ("3" and "3.0" are the same number). */

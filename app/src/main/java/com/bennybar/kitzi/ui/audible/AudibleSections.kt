@@ -1,6 +1,8 @@
 package com.bennybar.kitzi.ui.audible
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,10 +43,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.bennybar.kitzi.data.Services
 import com.bennybar.kitzi.data.audible.AudibleBook
 import com.bennybar.kitzi.data.audible.AudibleCatalog
@@ -167,23 +178,10 @@ fun NextInSeriesCard(book: Book) {
     var looked by remember(book.id) { mutableStateOf(false) }
     LaunchedEffect(book.id) {
         try {
-            val name = book.series
-            val sequence = book.seriesSequence
-            val found: Pair<AudibleBook.SeriesRef, String?>
-            val current: Double
-            if (name != null && sequence != null) {
-                val inSeries = Services.books.booksInSeries(name)
-                found = runCatching { AudibleCatalog.seriesFor(name, listOf(book) + inSeries.filter { it.id != book.id }) }.getOrNull() ?: return@LaunchedEffect
-                current = sequence
-            } else {
-                // No series (or no number) on the server: Audible's own, from the book's Audible match.
-                val asin = AudibleRatingService.asin(book) ?: return@LaunchedEffect
-                val product = runCatching { AudibleCatalog.product(asin) }.getOrNull() ?: return@LaunchedEffect
-                val ref = product.seriesRefs.firstOrNull() ?: return@LaunchedEffect
-                current = AudibleCatalog.numbers(ref.sequence).firstOrNull() ?: return@LaunchedEffect
-                found = ref to product.language
-                seriesName = ref.title
-            }
+            val s = AudibleCatalog.seriesOf(book) ?: return@LaunchedEffect
+            val found = s.ref to s.language
+            val current = s.number
+            seriesName = s.name
             val all = runCatching { AudibleCatalog.seriesBooks(found.first, found.second) }.getOrNull() ?: return@LaunchedEffect
             // The first single book numbered after this one (not a box set, not a placeholder date).
             val today = LocalDate.now()
@@ -243,18 +241,26 @@ fun SeriesLadder(
     books: List<Book>,
     progress: Map<String, com.bennybar.kitzi.data.db.MediaProgressEntity>,
     onOpenBook: (String) -> Unit,
+    /** Audible's series when it's known already (a series the server doesn't have). */
+    ref: AudibleBook.SeriesRef? = null,
+    language: String? = null,
 ) {
     val nav = LocalKitziNav.current
     var missing by remember(series) { mutableStateOf<List<SeriesRung.Missing>?>(null) }
+    /** Your books Audible puts in this series that the server doesn't. */
+    var alsoMine by remember(series) { mutableStateOf<List<SeriesRung.Mine>>(emptyList()) }
     var done by remember(series) { mutableStateOf(false) }
     val today = remember { LocalDate.now() }
     LaunchedEffect(series, books.size) {
-        if (books.isEmpty() || missing != null) return@LaunchedEffect
+        if ((books.isEmpty() && ref == null) || missing != null) return@LaunchedEffect
         try {
-            val found = runCatching { AudibleCatalog.seriesFor(series, books) }.getOrNull() ?: return@LaunchedEffect
+            val found = ref?.let { it to language } ?: runCatching { AudibleCatalog.seriesFor(series, books) }.getOrNull() ?: return@LaunchedEffect
             val all = runCatching { AudibleCatalog.seriesBooks(found.first, found.second) }.getOrNull() ?: return@LaunchedEffect
+            val matches = LibraryMatcher.matchAll(all)
+            val also = AudibleCatalog.alsoMine(all, found.first.asin, matches, books.map { it.id }.toSet())
+            alsoMine = also
             missing = AudibleCatalog.missingFromSeries(
-                all, found.first.asin, LibraryMatcher.matchAll(all).keys, books.mapNotNull { it.seriesSequence }.toSet(), today,
+                all, found.first.asin, matches.keys, (books.mapNotNull { it.seriesSequence } + also.mapNotNull { it.sequence }).toSet(), today,
             )
         } finally {
             done = true
@@ -264,6 +270,7 @@ fun SeriesLadder(
     if (m != null) {
         val out = m.count { it.book.releaseDay?.isAfter(today) != true }
         val coming = m.size - out
+        val have = books.size + alsoMine.size
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 if (m.isEmpty()) Icons.Default.Verified else Icons.AutoMirrored.Filled.LibraryBooks, null,
@@ -271,7 +278,7 @@ fun SeriesLadder(
             )
             Text(
                 if (m.isEmpty()) "You have every book in this series"
-                else listOfNotNull("You have ${books.size} of ${books.size + out}", "$coming coming".takeIf { coming > 0 }).joinToString(" · "),
+                else listOfNotNull("You have $have of ${have + out}", "$coming coming".takeIf { coming > 0 }).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp),
             )
@@ -279,7 +286,7 @@ fun SeriesLadder(
     } else if (!done) {
         LoadingRow()
     }
-    AudibleCatalog.ladder(books, m.orEmpty()).forEach { rung ->
+    AudibleCatalog.ladder(books, alsoMine, m.orEmpty()).forEach { rung ->
         when (rung) {
             is SeriesRung.Mine -> com.bennybar.kitzi.ui.library.BookCard(rung.book, progress = progress[rung.book.id]) { onOpenBook(rung.book.id) }
             is SeriesRung.Missing -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -291,6 +298,119 @@ fun SeriesLadder(
                 if (b.releaseDay?.isAfter(today) != true) {
                     Box(Modifier.padding(horizontal = 16.dp)) {
                         com.bennybar.kitzi.ui.services.SendToShelfarr(b.title, b.authors.firstOrNull(), compact = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: the series on a book's page
+
+/**
+ * On a book's page: its whole series as a strip of covers in order (yours, the one
+ * you're on ringed, and Audible's missing or coming ones dimmed), "You have 2 of
+ * 3", the full series page, and Send to Shelfarr for the next one when it's
+ * missing. The server's series, else Audible's.
+ */
+@Composable
+fun SeriesStripCard(book: Book) {
+    val nav = LocalKitziNav.current
+    var series by remember(book.id) { mutableStateOf<AudibleCatalog.BookSeries?>(null) }
+    var slots by remember(book.id) { mutableStateOf<List<SeriesRung>>(emptyList()) }
+    var looked by remember(book.id) { mutableStateOf(false) }
+    val today = remember { LocalDate.now() }
+    LaunchedEffect(book.id) {
+        try {
+            val s = AudibleCatalog.seriesOf(book) ?: return@LaunchedEffect
+            val all = runCatching { AudibleCatalog.seriesBooks(s.ref, s.language) }.getOrNull() ?: return@LaunchedEffect
+            val inSeries = book.series?.let { Services.books.booksInSeries(it) }.orEmpty()
+            slots = AudibleCatalog.strip(book, s.number, inSeries, all, s.ref.asin, LibraryMatcher.matchAll(all), today)
+            series = s
+        } finally {
+            looked = true
+        }
+    }
+    val s = series
+    when {
+        // A placeholder only for a book the server knows is in a series.
+        !looked -> if (book.series != null) LoadingBlock(200.dp)
+        s != null && slots.size > 1 -> Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val mine = slots.count { it is SeriesRung.Mine }
+            val coming = slots.count { it is SeriesRung.Missing && it.book.releaseDay?.isAfter(today) == true }
+            val missing = slots.size - mine - coming
+            val nextMissing = slots.firstOrNull { it is SeriesRung.Missing && it.number > s.number && it.book.releaseDay?.isAfter(today) != true } as SeriesRung.Missing?
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { nav.openSeries(s.name, if (book.series == null) s.ref else null, s.language) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Series", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(s.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(
+                                "Book ${AudibleCatalog.label(s.number)}", "You have $mine of ${mine + missing}",
+                                "$missing missing".takeIf { missing > 0 }, "$coming coming".takeIf { coming > 0 },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (missing > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val strip = rememberLazyListState()
+                // The book you're on in view.
+                LaunchedEffect(slots) {
+                    val i = slots.indexOfFirst { it is SeriesRung.Mine && it.book.id == book.id }
+                    if (i > 0) strip.scrollToItem(i - 1)
+                }
+                LazyRow(state = strip, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
+                    items(slots, key = { if (it is SeriesRung.Mine) "m-${it.book.id}" else "a-${(it as SeriesRung.Missing).book.asin}" }) { slot ->
+                        Column(Modifier.width(76.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            when (slot) {
+                                is SeriesRung.Mine -> {
+                                    val current = slot.book.id == book.id
+                                    AsyncImage(
+                                        model = slot.book.coverUrl, contentDescription = slot.book.title, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(76.dp).clip(RoundedCornerShape(12.dp))
+                                            .then(if (current) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
+                                            .clickable(enabled = !current) { nav.openBook(slot.book.id) },
+                                    )
+                                    Text(
+                                        "#${AudibleCatalog.label(slot.number)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                is SeriesRung.Missing -> {
+                                    Box(Modifier.clickable { nav.openAudible(slot.book) }, contentAlignment = Alignment.BottomCenter) {
+                                        AudibleCover(slot.book.thumbUrl, 76.dp, Modifier.alpha(0.45f))
+                                        Text(
+                                            if (slot.book.releaseDay?.isAfter(today) == true) "Coming" else "Missing",
+                                            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(bottom = 5.dp)
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Text("#${AudibleCatalog.label(slot.number)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                nextMissing?.let { next ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Next: Book ${AudibleCatalog.label(next.number)} · ${next.book.title}",
+                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        com.bennybar.kitzi.ui.services.SendToShelfarr(next.book.title, next.book.authors.firstOrNull(), compact = true)
                     }
                 }
             }

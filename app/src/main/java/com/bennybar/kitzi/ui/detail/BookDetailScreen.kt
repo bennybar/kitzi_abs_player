@@ -589,8 +589,8 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
                     }
                 },
             )
-            // From Audible: the next book of its series, reviews, similar books.
-            if (com.bennybar.kitzi.ui.UiPrefsState.seriesMissing.value) com.bennybar.kitzi.ui.audible.NextInSeriesCard(b)
+            // From Audible: the whole series (yours and the missing ones, Shelfarr for the next), reviews, similar books.
+            if (com.bennybar.kitzi.ui.UiPrefsState.seriesMissing.value) com.bennybar.kitzi.ui.audible.SeriesStripCard(b)
             if (com.bennybar.kitzi.ui.UiPrefsState.audibleReviews.value) com.bennybar.kitzi.ui.audible.LibraryBookReviews(b)
             if (com.bennybar.kitzi.ui.UiPrefsState.similarBooks.value) com.bennybar.kitzi.ui.audible.SimilarBooksRow(b)
 

@@ -70,6 +70,8 @@ class KitziNav(
     val findBook: (String) -> Unit,
     val openAchew: () -> Unit = {},
     val openNarrator: (String) -> Unit = {},
+    /** A series' page by name; [ref]/[language] for a series the server doesn't have (Audible's). */
+    val openSeries: (name: String, ref: AudibleBook.SeriesRef?, language: String?) -> Unit = { _, _, _ -> },
 )
 
 val LocalKitziNav = compositionLocalOf { KitziNav({}, {}, {}, {}, {}) }

@@ -237,6 +237,10 @@ private sealed interface Overlay {
     data object YearInReview : Overlay
     data object SmartShelves : Overlay
     data object LibraryHealth : Overlay
+    data object SeriesSweep : Overlay
+    /** One series; [asin]/[language]: Audible's, for a series the server doesn't have. */
+    data class SeriesBooks(val name: String, val asin: String?, val language: String?) : Overlay
+    data object SeriesLog : Overlay
     data class SmartShelf(val id: String) : Overlay
     data object Releases : Overlay
 }
@@ -259,6 +263,9 @@ private fun Overlay.key(): String = when (this) {
     Overlay.YearInReview -> "yearreview"
     Overlay.SmartShelves -> "smartshelves"
     Overlay.LibraryHealth -> "libraryhealth"
+    Overlay.SeriesSweep -> "seriessweep"
+    is Overlay.SeriesBooks -> "seriesbooks:${asin.orEmpty()}|${language.orEmpty()}|$name"
+    Overlay.SeriesLog -> "serieslog"
     is Overlay.SmartShelf -> "smartshelf:$id"
     Overlay.Releases -> "releases"
     is Overlay.AudibleList -> when (val r = route) {
@@ -288,6 +295,9 @@ private fun Overlay.screenName(): String = when (this) {
     Overlay.YearInReview -> "Year in Review"
     Overlay.SmartShelves -> "Smart Shelves"
     Overlay.LibraryHealth -> "Library Health"
+    Overlay.SeriesSweep -> "Sweep Series"
+    is Overlay.SeriesBooks -> "Series Books"
+    Overlay.SeriesLog -> "Series Log"
     is Overlay.SmartShelf -> "Smart Shelf"
     Overlay.Releases -> "New Releases"
 }
@@ -308,6 +318,10 @@ private fun overlayFrom(s: String): Overlay? = when {
     s == "yearreview" -> Overlay.YearInReview
     s == "smartshelves" -> Overlay.SmartShelves
     s == "libraryhealth" -> Overlay.LibraryHealth
+    s == "seriessweep" -> Overlay.SeriesSweep
+    s.startsWith("seriesbooks:") -> s.removePrefix("seriesbooks:").split("|", limit = 3).takeIf { it.size == 3 }
+        ?.let { Overlay.SeriesBooks(it[2], it[0].ifEmpty { null }, it[1].ifEmpty { null }) }
+    s == "serieslog" -> Overlay.SeriesLog
     s == "releases" -> Overlay.Releases
     s.startsWith("smartshelf:") -> Overlay.SmartShelf(s.removePrefix("smartshelf:"))
     s.startsWith("audible:") -> Overlay.Audible(s.removePrefix("audible:"))
@@ -628,6 +642,7 @@ private fun App() {
                 findBook = { pushOverlay(Overlay.FindBook(it)) },
                 openAchew = { pushOverlay(Overlay.AchewWeb) },
                 openNarrator = { pushOverlay(Overlay.Narrator(it)) },
+                openSeries = { name, ref, language -> pushOverlay(Overlay.SeriesBooks(name, ref?.asin, language)) },
             )
         }
         // The "Finished … · What next?" snackbar's action, from wherever the book ended.
@@ -697,7 +712,17 @@ private fun App() {
                             is Overlay.Narrator -> com.bennybar.kitzi.ui.browse.NarratorScreen(ov.name, onBack = popOverlay)
                             Overlay.WhatNext -> com.bennybar.kitzi.ui.library.WhatNextScreen(onBack = popOverlay)
                             Overlay.YearInReview -> com.bennybar.kitzi.ui.stats.YearInReviewScreen(onBack = popOverlay)
-                            Overlay.LibraryHealth -> com.bennybar.kitzi.ui.settings.LibraryHealthScreen(onBack = popOverlay)
+                            Overlay.LibraryHealth -> com.bennybar.kitzi.ui.settings.LibraryHealthScreen(
+                                onBack = popOverlay, onOpenSweep = { pushOverlay(Overlay.SeriesSweep) },
+                            )
+                            Overlay.SeriesSweep -> com.bennybar.kitzi.ui.settings.SeriesSweepScreen(
+                                onBack = popOverlay, onOpenLog = { pushOverlay(Overlay.SeriesLog) },
+                            )
+                            Overlay.SeriesLog -> com.bennybar.kitzi.ui.settings.SeriesLogScreen(onBack = popOverlay)
+                            is Overlay.SeriesBooks -> com.bennybar.kitzi.ui.browse.SeriesBooksScreen(
+                                ov.name, ov.asin?.let { com.bennybar.kitzi.data.audible.AudibleBook.SeriesRef(it, ov.name, null) }, ov.language,
+                                onOpenBook = openBook, onBack = popOverlay,
+                            )
                             Overlay.SmartShelves -> com.bennybar.kitzi.ui.settings.SmartShelvesScreen(
                                 onBack = popOverlay, onEdit = { pushOverlay(Overlay.SmartShelf(it)) },
                             )
