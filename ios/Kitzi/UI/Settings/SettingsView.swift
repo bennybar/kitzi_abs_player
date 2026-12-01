@@ -26,7 +26,7 @@ struct SettingsView: View {
         "ui_seek_forward_seconds", "shake_extends_sleep", "playback_speed",
         "ui_queue_tab_enabled", "ui_shelfarr_tab", "ui_achew_enabled", "ui_carousel_off", "ui_authors_list",
         "ui_next_in_series", "ui_full_screen_player", "ui_home_top", "ui_home_gradient", "ui_smart_shelves",
-        "analytics_enabled", "audible_store",
+        "analytics_enabled", "audible_store", "notify_new_releases", "notify_shelfarr_ready",
     ]
     private let seekOptions = [5, 10, 15, 30, 45, 60, 90]
 
@@ -45,18 +45,18 @@ struct SettingsView: View {
                         s.radar = on
                         if on { Task { _ = await Notifier.authorize(); await Radar.shared.checkAll(force: true) } }
                     })) {
-                        Text("New releases")
+                        Text("New Releases")
                         Text("New and coming books from your authors, the series you listen to, and narrators you follow")
                     }
                     if s.radar {
-                        NavigationLink { ReleasesView().countlyView("New Releases") } label: { Label("New releases", systemImage: "dot.radiowaves.left.and.right") }
+                        NavigationLink { ReleasesView().countlyView("New Releases") } label: { Label("Open New Releases", systemImage: "dot.radiowaves.left.and.right") }
                     }
                     if Shelfarr.shared.configured {
                         Toggle(isOn: Binding(get: { s.notifyShelfarr }, set: { on in
                             s.notifyShelfarr = on
                             if on { Task { _ = await Notifier.authorize(); await Radar.shared.checkShelfarr() } }
                         })) {
-                            Text("Shelfarr requests ready")
+                            Text("Shelfarr Requests Ready")
                             Text("When a book you requested arrives in your library")
                         }
                     }
@@ -68,16 +68,16 @@ struct SettingsView: View {
             }
             if show("library", "listening stats", "active library", "resync", "profile", "stats", "health", "missing", "match", "year", "review") {
                 Section("Library") {
-                    NavigationLink { StatsView().countlyView("Stats") } label: { Label("Listening stats", systemImage: "chart.bar") }
-                    NavigationLink { YearInReviewView().countlyView("Year in Review") } label: { Label("Year in review", systemImage: "sparkles") }
-                    NavigationLink { LibraryHealthView().countlyView("Library Health") } label: { Label("Library health", systemImage: "stethoscope") }
+                    NavigationLink { StatsView().countlyView("Stats") } label: { Label("Listening Stats", systemImage: "chart.bar") }
+                    NavigationLink { YearInReviewView().countlyView("Year in Review") } label: { Label("Year in Review", systemImage: "sparkles") }
+                    NavigationLink { LibraryHealthView().countlyView("Library Health") } label: { Label("Library Health", systemImage: "stethoscope") }
                     if library.libraries.count > 1 {
                         Picker(selection: Binding(
                             get: { library.libraryId ?? "" },
                             set: { id in Task { await switchLibrary(id) } }
                         )) {
                             ForEach(library.libraries) { Text($0.name).tag($0.id) }
-                        } label: { Label("Active library", systemImage: "books.vertical") }
+                        } label: { Label("Active Library", systemImage: "books.vertical") }
                     }
                     Button {
                         Task {
@@ -89,7 +89,7 @@ struct SettingsView: View {
                         }
                     } label: {
                         HStack {
-                            Label("Resync library", systemImage: "arrow.clockwise")
+                            Label("Resync Library", systemImage: "arrow.clockwise")
                             Spacer()
                             if resyncing { ProgressView() }
                         }
@@ -100,10 +100,10 @@ struct SettingsView: View {
             }
 
             if show("server access", "custom http headers", "header", "cloudflare", "shelfarr", "request", "achew", "chapters") {
-                Section("Server access") {
+                Section("Server Access") {
                     NavigationLink { HeadersView() } label: {
                         HStack {
-                            Label("Custom HTTP headers", systemImage: "key")
+                            Label("Custom HTTP Headers", systemImage: "key")
                             Spacer()
                             Text(session.customHeaders.isEmpty ? "Off" : "\(session.customHeaders.count) active")
                                 .foregroundStyle(.secondary)
@@ -126,9 +126,7 @@ struct SettingsView: View {
                 }
             }
 
-            if show("appearance", "series", "author", "shelves", "home", "play button", "shape", "gradient", "chapter",
-                    "audible", "store", "country", "rating", "similar", "enjoyed", "missing", "series", "reviews", "finished", "because", "grid", "theme", "dark", "light", "carousel", "next in series", "full screen", "player",
-                    "top", "resume", "stats", "gradient", "background") {
+            if show("home shelves", "shelves", "home", "top", "resume", "stats", "smart", "carousel", "next in series", "server") {
                 // One choice per Home shelf: carousel, plain row of covers, or (Next in
                 // Series) not shown at all.
                 Section("Home Shelves") {
@@ -153,88 +151,109 @@ struct SettingsView: View {
                             if key == "series" { Text("Off").tag("off") }
                         }
                     }
-                }
-                Section("Appearance") {
-                    Toggle(isOn: $s.homeGradient) {
-                        Text("Background Gradient")
-                        Text("A soft colour wash behind the top of each screen")
-                    }
-                    Toggle("Series tab", isOn: $s.showSeriesTab)
-                    Toggle("Authors tab", isOn: $s.showAuthorsTab)
-                    Toggle("Queue tab", isOn: $s.showQueueTab)
                     Toggle(isOn: $s.serverHomeShelves) {
-                        Text("Server home shelves")
+                        Text("Server Home Shelves")
                         Text("Show the shelves your server suggests (Discover, Listen Again, …) instead of Kitzi's own")
                     }
-                    Toggle(isOn: $s.hideSeriesWhenSameAsAuthor) {
-                        Text("Hide duplicate series names")
-                        Text("Hide the series name when it matches the author")
-                    }
-                    Toggle(isOn: $s.expressivePlayButton) {
-                        Text("Shape-shifting play button")
-                        Text("Play and pause morph between shapes")
-                    }
-                    Toggle(isOn: $s.fullScreenPlayer) {
-                        Text("Full-screen player")
-                        Text("The player covers the whole screen; pull down to close it")
-                    }
-                    Toggle("Gradient background in player", isOn: $s.playerGradient)
-                    Toggle(isOn: $s.chapterTicks) {
-                        Text("Chapter indicators")
-                        Text("Marks on the player's bar when it shows the whole book (Primary progress: Book)")
-                    }
-                    .disabled(s.primaryProgress != "book")
-                    Toggle(isOn: $s.audibleLink) {
-                        Text("Tap ratings to open Audible")
-                        Text("Open the book's Audible page when you tap its star rating")
-                    }
-                    Picker(selection: $s.audibleStore) {
-                        ForEach(AudibleCatalog.stores, id: \.id) { Text($0.name).tag($0.id) }
-                    } label: {
-                        Text("Audible store")
-                        Text("Where ratings, reviews, series and Find Book come from")
-                    }
-                    Toggle(isOn: $s.similarBooks) {
-                        Text("Listeners also enjoyed")
-                        Text("Books like this one from Audible, on each book's page")
-                    }
-                    Toggle(isOn: $s.audibleReviews) {
-                        Text("Audible reviews")
-                        Text("The most helpful Audible reviews on each book's page")
-                    }
-                    Toggle(isOn: $s.becauseFinished) {
-                        Text("Because you finished")
-                        Text("On Home: books like the last one you finished, from Audible")
-                    }
-                    Toggle(isOn: $s.seriesMissing) {
-                        Text("Series from Audible")
-                        Text("A series' page lists its books on Audible that aren't in your library, and a book's page shows the next one")
-                    }
-                    Toggle("Grid layout", isOn: $s.gridLayout)
+                }
+            }
+            if show("appearance", "theme", "dark", "light", "gradient", "background", "grid", "series", "author") {
+                Section("Appearance") {
                     Picker("Theme", selection: $s.themeMode) {
                         Text("System").tag("system")
                         Text("Dark").tag("dark")
                         Text("Light").tag("light")
                     }
                     .pickerStyle(.segmented)
+                    Toggle(isOn: $s.homeGradient) {
+                        Text("Background Gradient")
+                        Text("A soft colour wash behind the top of each screen")
+                    }
+                    Toggle("Grid Layout", isOn: $s.gridLayout)
+                    Toggle(isOn: $s.hideSeriesWhenSameAsAuthor) {
+                        Text("Hide Duplicate Series Names")
+                        Text("Hide the series name when it matches the author")
+                    }
+                }
+            }
+            if show("tabs", "tab bar", "queue", "series", "authors", "shelfarr") {
+                Section {
+                    Toggle("Queue Tab", isOn: $s.showQueueTab)
+                    Toggle("Series Tab", isOn: $s.showSeriesTab)
+                    Toggle("Authors Tab", isOn: $s.showAuthorsTab)
+                    if Shelfarr.shared.configured { Toggle("Shelfarr Tab", isOn: $s.showShelfarrTab) }
+                } header: {
+                    Text("Tabs")
+                } footer: {
+                    let on = MainView.optionalTabs(settings)
+                    Text("Library, Downloads and Search are always in the tab bar, with room for three more."
+                         + (on.count > 3 ? " \(on.count) are on: \(on.dropFirst(3).map(\.capitalized).joined(separator: " and ")) won't show until you turn another off." : ""))
+                }
+            }
+            if show("player", "play button", "shape", "full screen", "gradient", "background", "chapter", "indicators") {
+                Section("Player") {
+                    Toggle(isOn: $s.expressivePlayButton) {
+                        Text("Shape-Shifting Play Button")
+                        Text("Play and pause morph between shapes")
+                    }
+                    Toggle(isOn: $s.fullScreenPlayer) {
+                        Text("Full-Screen Player")
+                        Text("The player covers the whole screen; pull down to close it")
+                    }
+                    Toggle("Gradient Background in Player", isOn: $s.playerGradient)
+                    Toggle(isOn: $s.chapterTicks) {
+                        Text("Chapter Indicators")
+                        Text("Marks on the player's bar when it shows the whole book (Primary Progress: Full Book)")
+                    }
+                    .disabled(s.primaryProgress != "book")
+                }
+            }
+            if show("audible", "store", "country", "rating", "similar", "enjoyed", "missing", "series", "reviews", "finished", "because") {
+                Section("Audible") {
+                    Picker(selection: $s.audibleStore) {
+                        ForEach(AudibleCatalog.stores, id: \.id) { Text($0.name).tag($0.id) }
+                    } label: {
+                        Text("Audible Store")
+                        Text("Where ratings, reviews, series and Browse Audible come from")
+                    }
+                    Toggle(isOn: $s.audibleLink) {
+                        Text("Tap Ratings to Open Audible")
+                        Text("Open the book's Audible page when you tap its star rating")
+                    }
+                    Toggle(isOn: $s.similarBooks) {
+                        Text("Listeners Also Enjoyed")
+                        Text("Books like this one from Audible, on each book's page")
+                    }
+                    Toggle(isOn: $s.audibleReviews) {
+                        Text("Audible Reviews")
+                        Text("The most helpful Audible reviews on each book's page")
+                    }
+                    Toggle(isOn: $s.becauseFinished) {
+                        Text("Because You Finished")
+                        Text("On Home: books like the last one you finished, from Audible")
+                    }
+                    Toggle(isOn: $s.seriesMissing) {
+                        Text("Series from Audible")
+                        Text("A series' page lists its books on Audible that aren't in your library, and a book's page shows the next one")
+                    }
                 }
             }
 
             if show("downloads", "wi-fi", "wifi", "cellular", "delete", "storage", "cache") {
                 Section("Downloads") {
                     Toggle(isOn: $s.wifiOnlyDownloads) {
-                        Text("Wi-Fi only downloads")
+                        Text("Wi-Fi Only Downloads")
                         Text("Turn off to allow downloads on cellular data")
                     }
                     // Downloads already queued follow the new setting too.
                     .onChange(of: settings.wifiOnlyDownloads) { Downloads.shared.wifiOnlyChanged() }
                     Toggle(isOn: $s.autoDeleteOnFinish) {
-                        Text("Auto-delete on finish")
+                        Text("Auto-Delete on Finish")
                         Text("Remove the download when a book is finished")
                     }
-                    LabeledContent("Downloaded books", value: Format.size(downloads.totalBytes))
-                    LabeledContent("Cover cache", value: Format.size(coverBytes))
-                    Button("Clear cover cache") {
+                    LabeledContent("Downloaded Books", value: Format.size(downloads.totalBytes))
+                    LabeledContent("Cover Cache", value: Format.size(coverBytes))
+                    Button("Clear Cover Cache") {
                         ImageLoader.shared.clearDisk()
                         coverBytes = ImageLoader.shared.diskBytes
                         Toast.show("Cover cache cleared")
@@ -245,38 +264,38 @@ struct SettingsView: View {
             if show("playback", "rewind", "sync", "sleep", "shake", "chapter", "progress", "resume", "history", "seek", "skip") {
                 Section("Playback") {
                     Toggle(isOn: $s.smartRewind) {
-                        Text("Smart rewind on resume")
+                        Text("Smart Rewind on Resume")
                         Text("Rewind a few seconds based on how long you paused")
                     }
                     Toggle(isOn: $s.syncBeforePlay) {
-                        Text("Sync progress before play")
+                        Text("Sync Progress Before Play")
                         Text("Fetch the latest position from the server before playing")
                     }
                     Toggle(isOn: $s.pauseCancelsSleep) {
-                        Text("Pause cancels sleep timer")
+                        Text("Pause Cancels Sleep Timer")
                         Text("Stop the sleep timer when pausing playback")
                     }
                     Toggle(isOn: $s.shakeExtendsSleep) {
-                        Text("Shake to extend sleep timer")
+                        Text("Shake to Extend Sleep Timer")
                         Text("In the last minute, a shake adds 5 minutes")
                     }
-                    Toggle("Book + chapter progress in player", isOn: $s.dualProgress)
+                    Toggle("Book + Chapter Progress in Player", isOn: $s.dualProgress)
                     Toggle(isOn: $s.resumeFromHistory) {
-                        Text("Resume previous position button")
+                        Text("Resume Previous Position Button")
                         Text("Show \"Back to …\" on the cover after a jump")
                     }
                     Toggle(isOn: $s.detailedHistory) {
-                        Text("Detailed listening history")
+                        Text("Detailed Listening History")
                         Text("Record listening for stats (top books, authors, narrators)")
                     }
-                    Picker("Primary progress", selection: $s.primaryProgress) {
-                        Text("Current chapter").tag("chapter")
-                        Text("Full book").tag("book")
+                    Picker("Primary Progress", selection: $s.primaryProgress) {
+                        Text("Current Chapter").tag("chapter")
+                        Text("Full Book").tag("book")
                     }
-                    Picker("Seek backward", selection: $s.seekBackSec) {
+                    Picker("Seek Backward", selection: $s.seekBackSec) {
                         ForEach(seekOptions, id: \.self) { Text("\($0) seconds").tag($0) }
                     }
-                    Picker("Seek forward", selection: $s.seekForwardSec) {
+                    Picker("Seek Forward", selection: $s.seekForwardSec) {
                         ForEach(seekOptions, id: \.self) { Text("\($0) seconds").tag($0) }
                     }
                 }
@@ -288,11 +307,11 @@ struct SettingsView: View {
                 Section {
                     // Built when shared, so it carries the settings as they are now.
                     ShareLink(item: SettingsExport(), preview: SharePreview("Kitzi settings")) {
-                        Label("Export settings", systemImage: "square.and.arrow.up")
+                        Label("Export Settings", systemImage: "square.and.arrow.up")
                     }
-                    Button { importing = true } label: { Label("Restore settings", systemImage: "square.and.arrow.down") }
+                    Button { importing = true } label: { Label("Restore Settings", systemImage: "square.and.arrow.down") }
                 } header: {
-                    Text("Backup & restore")
+                    Text("Backup & Restore")
                 } footer: {
                     Text("Exports your preferences as a JSON file.")
                 }
@@ -301,14 +320,14 @@ struct SettingsView: View {
             if show("account", "log out", "sign out", "logout", "server", "user", "analytics", "usage", "crash", "privacy") {
                 Section("Account") {
                     Toggle(isOn: $s.analyticsEnabled) {
-                        Text("Share anonymous usage")
+                        Text("Share Anonymous Usage")
                         Text("Usage statistics and crash reports, with no account details or book titles. Helps fix bugs.")
                     }
                     LabeledContent("Server", value: session.baseURL ?? "—")
                     LabeledContent("User", value: username ?? "—")
                     Button(role: .destructive) { confirmLogout = true } label: {
                         HStack {
-                            Text("Log out")
+                            Text("Log Out")
                             Spacer()
                             if signingOut { ProgressView() }
                         }
@@ -325,8 +344,8 @@ struct SettingsView: View {
         .kitziBackground(grouped: true)
         .navigationTitle("Settings")
         .searchable(text: $query, prompt: "Search settings")
-        .confirmationDialog("Log out?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Log out", role: .destructive) { Task { await signOut() } }
+        .confirmationDialog("Log Out?", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("Log Out", role: .destructive) { Task { await signOut() } }
         } message: {
             let pending = Player.shared.pendingCount
             if pending > 0 && !Player.shared.online {
@@ -397,6 +416,8 @@ struct SettingsView: View {
         for k in Self.backupKeys { if let v = dict[k] { Store.d.set(v, forKey: k); applied += 1 } }
         // Now, so another store's cached answers go too.
         if let store = dict["audible_store"] as? String { settings.audibleStore = store }
+        // And through the setting, so Countly stops (or starts) sending now.
+        if let on = dict[Countly.enabledKey] as? Bool { settings.analyticsEnabled = on }
         Toast.show(applied > 0 ? "Restart Kitzi to apply all settings" : "No settings found in that file")
     }
 }

@@ -48,14 +48,14 @@ struct SeriesView: View {
                     } label: {
                         HStack(spacing: 14) {
                             FannedCovers(books: Array(row.books.prefix(3)))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(row.name).font(.headline).lineLimit(2)
-                                Text("\(row.books.count) book\(row.books.count == 1 ? "" : "s")")
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
-                            }
+                            Text(row.name).font(.headline).lineLimit(2)
+                            Spacer(minLength: 8)
+                            Text("\(row.books.count)").foregroundStyle(.secondary).monospacedDigit()
+                                .accessibilityLabel("\(row.books.count) book\(row.books.count == 1 ? "" : "s")")
                         }
                         .padding(.vertical, 4)
                     }
+                    .listRowBackground(Color.clear)
                 }
             }
         }

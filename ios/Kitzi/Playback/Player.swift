@@ -117,6 +117,8 @@ final class Player {
     private var pendingSeek: Double?
     private var itemReady = false
     private var failedSyncs = 0
+    /// Whether the load in flight ends playing: Play and Pause during it change this.
+    private var playAfterLoad = false
 
     // Listening time not yet recorded by the server (seconds of audio actually heard).
     private var listenedSec = 0.0
@@ -322,7 +324,7 @@ final class Player {
 
     /// Plays [book] from the newer of the local and server positions. Nil, or why it can't.
     @discardableResult
-    func play(_ book: Book, startPlaying: Bool = true) async -> String? {
+    func play(_ book: Book, startPlaying: Bool = true, keepSleep: Bool = false) async -> String? {
         if startPlaying { Countly.shared.playPressed() }
         if nowPlaying?.book.id == book.id, av.currentItem != nil {
             if startPlaying { resume() }
@@ -331,6 +333,7 @@ final class Player {
         loadGeneration += 1
         let gen = loadGeneration
         preparing = true
+        playAfterLoad = startPlaying
         defer { if gen == loadGeneration { preparing = false } }
 
         // Resolve the new book BEFORE stopping the current one: if it can't be
@@ -353,7 +356,7 @@ final class Player {
         }
         // The old book stays on screen until the new one replaces it (the player
         // used to blank to a spinner while the old one's last report went out).
-        if nowPlaying != nil { await stop(keepLast: true, replacing: true) }
+        if nowPlaying != nil { await stop(keepLast: true, keepSleep: keepSleep, replacing: true) }
         guard gen == loadGeneration else {
             if let id = newSession { await api.closeSession(id) }
             if av.currentItem == nil { nowPlaying = nil }
@@ -371,6 +374,7 @@ final class Player {
         }
         nowPlaying = np
         Store.set(book.id, Store.lastItemKey)
+        Store.set(nil, "finished_offer")
         listenedSec = 0
         dirty = false
         positionBeforeLastJump = nil
@@ -389,14 +393,14 @@ final class Player {
         loadArtwork(book)
         startSyncLoop()
         if np.isLocal { Task { _ = await Downloads.shared.refreshChapters(book.id) } }
-        if startPlaying {
+        if playAfterLoad {
             // A downloaded book starts at once and the server is checked meanwhile
             // (a streamed one was synced just before its session opened).
             if np.isLocal && AppSettings.shared.syncBeforePlay { beginServerCheck(book.id) }
             startAudio()
         } else {
-            // Auto-loaded (cold start): the server is checked on the first play, and
-            // a streamed book's session isn't held open meanwhile.
+            // Auto-loaded (cold start), or paused while it loaded: the server is checked
+            // on the first play, and a streamed book's session isn't held open meanwhile.
             if let sid = sessionId { sessionId = nil; await api.closeSession(sid) }
         }
         updateNowPlayingInfo()
@@ -423,7 +427,8 @@ final class Player {
         let server = library.progress[id]
         switch (local, server) {
         case (nil, let s?): return s.currentTimeSec
-        case (let l?, nil): return l.pending ? l.sec : 0
+        // No row: not on file yet (a reset elsewhere drops this device's copy too, see serverHasNone).
+        case (let l?, nil): return l.sec
         case (let l?, let s?): return l.savedAt > s.lastUpdate ? l.sec : s.currentTimeSec
         default: return 0
         }
@@ -541,6 +546,10 @@ final class Player {
         position = np.totalSec
         dirty = true
         let gen = loadGeneration
+        // The book's end is its last chapter's: an end-of-chapter sleep timer stops
+        // here (the next book is loaded, paused).
+        let sleepHere = SleepTimer.shared.mode == .endOfChapter
+        if sleepHere { SleepTimer.shared.cancel() }
         Task {
             // Another book loaded meanwhile: this one's end is no longer the player's.
             guard gen == loadGeneration else { return }
@@ -559,7 +568,7 @@ final class Player {
             guard gen == loadGeneration else { return }
             let next = PlayQueue.shared.popNext()
             if AppSettings.shared.autoDeleteOnFinish && np.isLocal {
-                await stop(keepLast: next == nil)
+                await stop(keepLast: next == nil, keepSleep: next != nil)
                 Downloads.shared.delete(np.book.id)
             } else if let sid = sessionId {
                 sessionId = nil
@@ -568,12 +577,23 @@ final class Player {
             // The queue carries on with the next book; with nothing queued, an
             // offer of what to listen to next.
             if let next {
-                await play(next)
+                // (A duration sleep timer carries on into the next book.)
+                await play(next, startPlaying: !sleepHere, keepSleep: true)
+                if sleepHere { Toast.show("Paused at the end of the chapter", action: "Keep listening") { Player.shared.resume() } }
             } else {
-                Toast.show("Finished \(np.book.title)", action: "What next?") { NotificationRoute.shared.pending = .whatNext }
+                // The phone is usually locked now: shown when the app is next on screen.
+                Store.set(np.book.title, "finished_offer")
+                if UIApplication.shared.applicationState == .active { showFinishedOffer() }
             }
         }
         updateNowPlayingInfo()
+    }
+
+    /// "Finished X · What next?", once, with the app on screen.
+    func showFinishedOffer() {
+        guard let title = Store.string("finished_offer") else { return }
+        Store.set(nil, "finished_offer")
+        Toast.show("Finished \(title)", action: "What next?") { NotificationRoute.shared.pending = .whatNext }
     }
 
     // MARK: transport
@@ -582,6 +602,8 @@ final class Player {
 
     func resume(skipRewind: Bool = false) {
         Countly.shared.playPressed()
+        // A book is loading: it plays when it's ready (starting the last one would cancel it).
+        if preparing { playAfterLoad = true; return }
         guard let np = nowPlaying else {
             if let id = Store.string(Store.lastItemKey), let b = library.byId[id] {
                 Task { if let why = await play(b) { Haptics.failure(); Toast.show(why) } }
@@ -651,13 +673,15 @@ final class Player {
         await play(book)
     }
 
-    func pause() {
+    /// `keepSleep`: the sleep timer stays on whatever the setting (a pause the app makes).
+    func pause(keepSleep: Bool = false) {
+        if preparing { playAfterLoad = false }
         guard isPlaying else { return }
         av.pause()
-        markPaused(intentional: true)
+        markPaused(intentional: true, keepSleep: keepSleep)
     }
 
-    private func markPaused(intentional: Bool) {
+    private func markPaused(intentional: Bool, keepSleep: Bool = false) {
         refreshPosition()
         guard isPlaying else { return }
         isPlaying = false
@@ -665,7 +689,7 @@ final class Player {
         accrue(stopping: true)
         pausedAt = Date()
         dirty = true
-        if intentional && AppSettings.shared.pauseCancelsSleep { SleepTimer.shared.cancel() }
+        if intentional && !keepSleep && AppSettings.shared.pauseCancelsSleep { SleepTimer.shared.cancel() }
         if let np = nowPlaying {
             PlayHistory.shared.journal(np.book.id, position: position, chapter: currentChapter()?.title)
             // On disk at once: the report below may wait behind another, and iOS can
@@ -677,6 +701,8 @@ final class Player {
         let gen = loadGeneration
         Task {
             await withBackgroundTime { await self.report() }
+            // On file now: the app may be killed before the throttled write.
+            library.flushWrites()
             // Closing the session on pause stops the server transcoding for a paused
             // client; it reopens on resume.
             if gen == loadGeneration, !isPlaying, let sid = sessionId {
@@ -715,6 +741,8 @@ final class Player {
         dirty = true
         seekGeneration += 1
         updateNowPlayingInfo()
+        // In the background the sleep timer sleeps minutes at a time: it counts again from here.
+        SleepTimer.shared.wake()
         if report { scheduleSeekReport() }
     }
 
@@ -748,6 +776,7 @@ final class Player {
         if let id = nowPlaying?.book.id { Store.set(v, "playback_speed:\(id)") }
         if isPlaying { av.rate = Float(v) }
         updateNowPlayingInfo()
+        SleepTimer.shared.wake()
     }
 
     func setVoiceBoost(_ on: Bool) {
@@ -798,6 +827,7 @@ final class Player {
         serverCheck += 1
         guard nowPlaying != nil else { return }
         await report()
+        library.flushWrites()
         if let sid = sessionId { sessionId = nil; await api.closeSession(sid) }
         persistUnsent()
         syncLoop?.cancel()
@@ -818,6 +848,7 @@ final class Player {
     /// Drops the loaded book WITHOUT reporting it (another account signed in).
     func discard() {
         loadGeneration += 1
+        preparing = false
         av.pause()
         av.replaceCurrentItem(with: nil)
         syncLoop?.cancel(); seekReport?.cancel()
@@ -831,11 +862,19 @@ final class Player {
         serverCheckPending = false
         serverCheck += 1
         updateNowPlayingInfo()
+        SleepTimer.shared.cancel()
     }
 
     #if DEBUG
     /// Test hook: as if it had been paused for an hour.
     func debugPausedLongAgo() { pausedAt = Date(timeIntervalSinceNow: -3600) }
+    /// Test hook: the loaded (paused) book at `sec`, saved here but not sent.
+    func debugSavePending(_ sec: Double) {
+        guard let id = nowPlaying?.book.id else { return }
+        seek(to: sec, report: false)
+        saveLocal(id, sec, finished: false)
+        dirty = false
+    }
     #endif
 
     /// "Close book": stop and forget it as the last book.
@@ -1088,11 +1127,17 @@ final class Player {
         Store.set("\(p.sec)|\(p.savedAt)|0|\(p.finished ? 1 : 0)", "pos:\(id)")
     }
 
+    /// The server has no progress for the book (reset elsewhere): a position it had
+    /// from this device goes too.
+    func serverHasNone(_ id: String) {
+        if localPosition(id)?.pending == false { Store.set(nil, "pos:\(id)") }
+    }
+
     /// A position the server already has (mark finished/unfinished, undo).
     func recordConfirmed(_ id: String, sec: Double, finished: Bool) { saveLocal(id, sec, finished: finished, pending: false) }
 
-    /// Pushes positions saved while offline. A newer server position wins. Skips
-    /// the book that's playing (its own reports carry it).
+    /// Pushes positions saved while offline. A newer server position wins (the
+    /// loaded book goes there). Skips the book that's playing (its own reports carry it).
     func flushPending() async {
         _ = await serialWrite { await self.performFlush(); return true }
     }
@@ -1103,21 +1148,28 @@ final class Player {
         let ids = Store.d.dictionaryRepresentation().keys.filter { $0.hasPrefix("pos:") }.map { String($0.dropFirst(4)) }
         for id in ids {
             guard let local = localPosition(id), local.pending else { continue }
-            if id == loaded {
-                // The loaded book: through its own report path (it may be paused,
-                // with a failed report still pending).
-                if !isPlaying && !serverCheckPending { dirty = true; _ = await performReport(finished: false) }
-                continue
-            }
+            if id == loaded, isPlaying || serverCheckPending { continue }
             let server: Progress?
             do { server = try await library.syncProgressFor(id) } catch { return } // offline: later
-            if let s = server, s.lastUpdate > local.savedAt {
+            // Moved here since it was saved (a seek while paused): that's the newest, and it's sent.
+            if let s = server, s.lastUpdate > local.savedAt, !(id == loaded && (dirty || localPosition(id)?.savedAt != local.savedAt)) {
                 // Newer elsewhere: theirs stands. If this device had got further
                 // (offline), keep that spot in Play history so it isn't lost.
                 if local.sec > s.currentTimeSec + 30 {
                     PlayHistory.shared.journal(id, position: local.sec, chapter: "Listened offline")
                 }
                 markConfirmed(id)
+                // The loaded (paused) book goes there, as on a resume.
+                if id == nowPlaying?.book.id, !isPlaying, !s.isFinished, abs(s.currentTimeSec - position) > 3 {
+                    seek(to: s.currentTimeSec, report: false, isJump: false)
+                    dirty = false
+                    Toast.show("Continued from \(Format.clock(s.currentTimeSec)) — listened elsewhere")
+                }
+                continue
+            }
+            if id == loaded {
+                // Through its own report path (a failed report still pending).
+                if id == nowPlaying?.book.id, !isPlaying, !serverCheckPending { dirty = true; _ = await performReport(finished: false) }
                 continue
             }
             // Re-read: a newer local save while we waited wins.

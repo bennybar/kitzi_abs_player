@@ -19,7 +19,7 @@ final class Countly: NSObject {
 
     private static let server = "https://countly.ibarak.org"
     private static let appKey = "5ece4504dbedde89be95a4e45d27084946507ebd"
-    static let enabledKey = "analytics_enabled"
+    nonisolated static let enabledKey = "analytics_enabled"
     private static let maxQueue = 300
     private static let maxBuffer = 20
 
@@ -76,18 +76,20 @@ final class Countly: NSObject {
     func start() {
         Self.launchedAt = Date().timeIntervalSince1970
         guard Self.active else { return }
-        guard enabled else { clearStored(); return }
-        queue = (try? Data(contentsOf: Self.queueFile)).flatMap { try? JSONDecoder().decode([[String: String]].self, from: $0) } ?? []
+        // Registered even when switched off (each checks the switch when it runs):
+        // it can be switched on later in this launch.
         Self.previousHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler { e in
             Countly.writeCrash(e)
             Countly.previousHandler?(e)
         }
-        sendSavedCrash()
         #if canImport(MetricKit)
         MXMetricManager.shared.add(self)
         #endif
         observeApp()
+        guard enabled else { clearStored(); return }
+        queue = (try? Data(contentsOf: Self.queueFile)).flatMap { try? JSONDecoder().decode([[String: String]].self, from: $0) } ?? []
+        sendSavedCrash()
         event("app_open")
         Task { await flush() }
     }
@@ -138,7 +140,9 @@ final class Countly: NSObject {
         // Launch to the first frame on screen; not when iOS started the app early (prewarm).
         if !onceSent.contains("cold_start"), ProcessInfo.processInfo.environment["ActivePrewarm"] != "1", let t = Self.processStart() {
             onceSent.insert("cold_start")
-            event("cold_start", dur: Date().timeIntervalSince1970 - t)
+            // (Longer: the process was started long before it was shown, not a slow launch.)
+            let d = Date().timeIntervalSince1970 - t
+            if d < 60 { event("cold_start", dur: d) }
         }
         #endif
         guard !inSession else { return }
@@ -300,7 +304,7 @@ final class Countly: NSObject {
             "_app_version": c.appVersion ?? Self.appVersion,
             "_device": c.device ?? Self.model,
             "_error": String(c.error.prefix(60_000)),
-            "_name": String(c.name.prefix(500)),
+            "_name": String(Self.scrub(c.name).prefix(500)),
             "_nonfatal": c.nonfatal,
             "_custom": ["source": c.source, "build": Self.build],
         ]
@@ -320,6 +324,7 @@ final class Countly: NSObject {
 
     /// The uncaught exception, written to a file: it's sent on the next launch.
     nonisolated private static func writeCrash(_ e: NSException) {
+        guard UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true else { return }
         let info = Bundle.main.infoDictionary
         let o: [String: Any] = [
             "name": e.name.rawValue + (e.reason.map { ": \($0)" } ?? ""),
@@ -418,6 +423,14 @@ final class Countly: NSObject {
     }
 
     // MARK: helpers
+
+    /// Crash text without URLs (the server address, ids) or file paths (book file
+    /// names), as the Android app does. A path runs to the end of its line: file
+    /// names can hold spaces.
+    static func scrub(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\b\w+://\S+"#, with: "<url>", options: .regularExpression)
+            .replacingOccurrences(of: #"(/[^/\n]+){2,}/?"#, with: "<path>", options: .regularExpression)
+    }
 
     private static var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 

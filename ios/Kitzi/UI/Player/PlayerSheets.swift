@@ -328,8 +328,15 @@ struct PlayerMoreSheet: View {
     }
 
     private func markFinished() {
-        guard let id = player.nowPlaying?.book.id else { return }
-        let before = library.progress[id]
+        guard let np = player.nowPlaying else { return }
+        let id = np.book.id
+        // Undo goes back to where it is now (the saved row is from the last report).
+        player.refreshPosition()
+        var row = library.progress[id] ?? Progress(itemId: id, progress: 0, isFinished: false, currentTimeSec: 0,
+                                                   durationSec: np.totalSec, lastUpdate: Format.nowMs)
+        row.currentTimeSec = player.position
+        row.progress = row.durationSec > 0 ? min(player.position / row.durationSec, 1) : 0
+        let before = row
         open(nil)
         Task {
             if await library.setFinished(id, true) {

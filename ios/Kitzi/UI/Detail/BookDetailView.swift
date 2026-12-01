@@ -149,7 +149,8 @@ struct BookDetailView: View {
                             }
                         }
                         Button { showAudibleChapters = true } label: { Label("Chapters from Audible", systemImage: "list.bullet.rectangle") }
-                        Button { Task { await checkSeries() } } label: { Label("Sync Series from Audible", systemImage: "books.vertical") }
+                        Button { Task { await checkSeries() } } label: { Label("Update Series from Audible", systemImage: "books.vertical") }
+                        Button { cropping = true } label: { Label("Adjust Cover", systemImage: "crop") }
                         if achew {
                             Button { Task { await fixChapters() } } label: { Label("Fix Chapters in Achew", systemImage: "wand.and.stars") }
                         }
@@ -221,15 +222,6 @@ struct BookDetailView: View {
                         LinearGradient(colors: [.clear, Color(.systemBackground)], startPoint: .top, endPoint: .bottom)
                             .frame(height: 70)
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        Button { cropping = true } label: {
-                            Image(systemName: "crop").font(.headline).frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .accessibilityLabel("Crop cover")
-                        .padding(.trailing, 16).padding(.bottom, 34)
-                    }
                 VStack(spacing: 8) {
                     Text(b.title).font(.title2.bold()).multilineTextAlignment(.center)
                     authorLink.font(.headline)
@@ -266,15 +258,13 @@ struct BookDetailView: View {
                     // No spacing here: each Audible section brings its own gap when
                     // it has something, so empty ones leave no hole.
                     VStack(spacing: 0) {
-                        // Your own bookmarks come before Audible's sections; with
-                        // none yet, the hint about them goes last.
-                        if !bookmarks.isEmpty { bookmarksCard.padding(.bottom, 18) }
+                        // Your own bookmarks come before Audible's sections.
+                        bookmarksCard.padding(.bottom, 18)
                         // (Also for a book the server has no series for: Audible's is used.)
                         // The whole series (yours and Audible's missing ones), with Shelfarr for the next.
                         if settings.seriesMissing { SeriesStripCard(book: b) }
                         if settings.audibleReviews { LibraryBookReviews(book: b) }
                         if settings.similarBooks { SimilarBooksRow(book: b) }
-                        if bookmarks.isEmpty { bookmarksCard }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -366,7 +356,7 @@ struct BookDetailView: View {
             }
         }()
         return GlassEffectContainer(spacing: 14) {
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 iconAction(dl.0, dl.1, highlighted: state == .done) { downloadTapped(state) }
                 iconAction("text.line.first.and.arrowtriangle.forward", "Play Next") {
                     queue.addNext(book.id); Haptics.tap(); Toast.show("Plays next", action: "Undo") { PlayQueue.shared.remove(book.id) }
@@ -388,7 +378,7 @@ struct BookDetailView: View {
                     .foregroundStyle(highlighted ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
                     .frame(width: 54, height: 54)
                     .glassEffect(.regular.interactive(), in: .circle)
-                Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
         }
@@ -400,6 +390,7 @@ struct BookDetailView: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10).padding(.vertical, 6)
             .glassEffect(.regular, in: Capsule())
+            .fixedSize()
     }
 
     private func downloadTapped(_ state: Downloads.State) {
@@ -469,8 +460,9 @@ struct BookDetailView: View {
                         NavigationLink(value: SeriesRoute(name: name)) {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Image(systemName: "books.vertical").foregroundStyle(Color.accentColor).frame(width: 22)
-                                Text("Series").foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
-                                Text(s).foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading)
+                                LabelValue(label: "Series") {
+                                    Text(s).foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading)
+                                }
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
                             .font(.subheadline)
@@ -482,8 +474,9 @@ struct BookDetailView: View {
                         Button { showChapters = true } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Image(systemName: "list.bullet").foregroundStyle(Color.accentColor).frame(width: 22)
-                                Text("Chapters").foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
-                                Text("\(count)").foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading)
+                                LabelValue(label: "Chapters") {
+                                    Text("\(count)").foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading)
+                                }
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
                             .font(.subheadline)
@@ -516,8 +509,7 @@ struct BookDetailView: View {
     private func detailRow(_ icon: String, _ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 22)
-            Text(label).foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
-            Text(value).frame(maxWidth: .infinity, alignment: .leading)
+            LabelValue(label: label) { Text(value).frame(maxWidth: .infinity, alignment: .leading) }
         }
         .font(.subheadline)
     }
@@ -657,11 +649,40 @@ struct BookDetailView: View {
         var t = s.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
         t = t.replacingOccurrences(of: "</p>", with: "\n\n")
         t = t.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        for (e, r) in ["&amp;": "&", "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&lt;": "<", "&gt;": ">", "&nbsp;": " "] {
-            t = t.replacingOccurrences(of: e, with: r)
-        }
+        t = decodeEntities(t)
         t = t.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension BookDetailView {
+    /// HTML 4's named entities outside Latin-1 (those are `latin1`, in code point order from 160).
+    private static let entities: [String: UInt32] = [
+        "amp": 38, "lt": 60, "gt": 62, "quot": 34, "apos": 39,
+        "OElig": 338, "oelig": 339, "Scaron": 352, "scaron": 353, "Yuml": 376, "circ": 710, "tilde": 732,
+        "ensp": 8194, "emsp": 8195, "thinsp": 8201, "zwnj": 8204, "zwj": 8205, "lrm": 8206, "rlm": 8207,
+        "ndash": 8211, "mdash": 8212, "lsquo": 8216, "rsquo": 8217, "sbquo": 8218, "ldquo": 8220, "rdquo": 8221, "bdquo": 8222,
+        "dagger": 8224, "Dagger": 8225, "bull": 8226, "hellip": 8230, "permil": 8240, "prime": 8242, "Prime": 8243,
+        "lsaquo": 8249, "rsaquo": 8250, "euro": 8364, "trade": 8482,
+    ]
+    private static let latin1 = """
+        nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot \
+        cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml \
+        Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig \
+        agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute \
+        ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml
+        """.split(separator: " ")
+
+    /// "I&rsquo;m" → "I’m", "&#8212;" and "&#x2014;" → "—". An entity it doesn't know stays as written.
+    static func decodeEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        return s.replacing(#/&(?:#(?<dec>[0-9]{1,7})|#[xX](?<hex>[0-9a-fA-F]{1,6})|(?<name>[A-Za-z][A-Za-z0-9]{1,8}));/#) { m in
+            let code = m.dec.flatMap { UInt32($0) } ?? m.hex.flatMap { UInt32($0, radix: 16) }
+                ?? m.name.flatMap { n in entities[String(n)] ?? latin1.firstIndex(of: n).map { UInt32(160 + $0) } }
+            // A non-breaking space as a plain one: text wraps as written.
+            if code == 160 { return " " }
+            return code.flatMap(Unicode.Scalar.init).map { String($0) } ?? String(m.output.0)
+        }
     }
 }
 
@@ -828,7 +849,7 @@ enum SpeedLabel {
     }
 }
 
-/// "Save Audible's series?" before Sync Series from Audible writes to the server.
+/// "Save Audible's series?" before Update Series from Audible writes to the server.
 private struct SeriesConfirm: ViewModifier {
     @Binding var change: SeriesSync.Change?
     let save: () -> Void
@@ -838,8 +859,8 @@ private struct SeriesConfirm: ViewModifier {
                                    titleVisibility: .visible, presenting: change) { _ in
             Button("Save to Server", action: save)
         } message: { c in
-            Text(c.before.isEmpty ? "Adds \(c.summary) to this book on your server."
-                 : "Changes this book's series on your server: \(c.summary).")
+            Text(c.before.isEmpty ? "Adds \(c.summary) to this book on your server. It's logged in the Changes Log and can be undone."
+                 : "Changes this book's series on your server: \(c.summary). It's logged in the Changes Log and can be undone.")
         }
     }
 }

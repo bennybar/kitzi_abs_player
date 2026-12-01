@@ -51,6 +51,12 @@ final class Radar {
 
     private func save() { Store.set(try? JSONEncoder().encode(finds), "radar_finds") }
 
+    /// The finds are the signed-in account's library's (sign-out).
+    func clear() {
+        finds = []
+        for k in ["radar_finds", "radar_checked_at", "radar_seeded", "radar_language"] { Store.set(nil, k) }
+    }
+
     /// Newest release first; upcoming after the recent ones.
     var sortedFinds: [Find] {
         finds.sorted { a, b in
@@ -69,16 +75,21 @@ final class Radar {
     func checkAll(force: Bool = false, background: Bool = false) async {
         guard Session.shared.signedIn else { return }
         let now = Date().timeIntervalSince1970
+        let releases = {
+            guard AppSettings.shared.radar else { return }
+            let last = Store.double("radar_checked_at") ?? 0
+            if force || now - last > (background ? 24 : 12) * 3600 { await self.checkReleases() }
+        }
+        // In the background the releases go first: a Shelfarr that can't be reached
+        // (30 s a request) would use up the little time there is.
+        if background { await releases() }
         let shelfarrLast = Store.double("shelfarr_checked_at") ?? 0
         if AppSettings.shared.notifyShelfarr, force || now - shelfarrLast > 180 {
             Store.set(now, "shelfarr_checked_at")
             await checkShelfarr(since: shelfarrLast)
         }
         if Shelfarr.shared.configured { await Shelfarr.shared.sendReleased() }
-        if AppSettings.shared.radar {
-            let last = Store.double("radar_checked_at") ?? 0
-            if force || now - last > (background ? 24 : 12) * 3600 { await checkReleases() }
-        }
+        if !background { await releases() }
     }
 
     /// Books from the library's authors, its series and followed narrators that
@@ -183,12 +194,10 @@ final class Radar {
         var nowOut: [Find] = []
         var merged: [Find] = []
         for (asin, f) in found {
-            if var old = known[asin] {
-                if !old.announcedOut, old.isUpcoming == false, (old.releaseDay ?? .distantPast) > Date(timeIntervalSince1970: old.foundAt) {
-                    old.announcedOut = true
-                    nowOut.append(old)
-                }
-                merged.append(old)
+            if let old = known[asin] {
+                let again = Self.seenAgain(old, releaseDate: f.releaseDate)
+                if again.nowOut { nowOut.append(again.find) }
+                merged.append(again.find)
             } else {
                 var f = f
                 f.announcedOut = !f.isUpcoming
@@ -211,6 +220,19 @@ final class Radar {
         await Notifier.releases(fresh, out: nowOut)
     }
 
+    /// A known find seen again: with the date Audible has now (a postponed book is
+    /// announced again on its new day), and whether it's out now for the first time.
+    static func seenAgain(_ old: Find, releaseDate: String?) -> (find: Find, nowOut: Bool) {
+        var f = old
+        if f.releaseDate != releaseDate {
+            f.releaseDate = releaseDate
+            if f.isUpcoming { f.announcedOut = false }
+        }
+        let nowOut = !f.announcedOut && !f.isUpcoming && (f.releaseDay ?? .distantPast) > Date(timeIntervalSince1970: f.foundAt)
+        if nowOut { f.announcedOut = true }
+        return (f, nowOut)
+    }
+
     /// Shelfarr requests that have arrived, or that Shelfarr couldn't get, since the
     /// last check (`since`, seconds since 1970; 0: never checked).
     @MainActor
@@ -218,8 +240,12 @@ final class Radar {
         let shelfarr = Shelfarr.shared
         guard shelfarr.configured, (try? await shelfarr.refresh()) != nil else { return }
         let before = (Store.d.dictionary(forKey: "shelfarr_statuses") as? [String: String]) ?? [:]
-        let (arrived, stuck) = Self.shelfarrChanges(shelfarr.requests, before: before, sinceMs: Int64(since * 1000))
+        let told = Set(Store.d.stringArray(forKey: "shelfarr_stuck_told") ?? [])
+        let (arrived, stuck) = Self.shelfarrChanges(shelfarr.requests, before: before, sinceMs: Int64(since * 1000), told: told)
         Store.set(Dictionary(shelfarr.requests.map { (String($0.id), $0.status) }, uniquingKeysWith: { a, _ in a }), "shelfarr_statuses")
+        // Told once per request, until it arrives (one can go from searching to not found and back for days).
+        let open = Set(shelfarr.requests.filter { !$0.isCompleted }.map { String($0.id) })
+        Store.set(Array(told.union(stuck.map { String($0.id) }).intersection(open)), "shelfarr_stuck_told")
         for r in stuck { await Notifier.stuck(r) }
         guard !arrived.isEmpty else { return }
         // Into the library first, so the notification opens the book itself.
@@ -228,10 +254,10 @@ final class Radar {
     }
 
     /// What's news since the statuses seen before: completed ones, and ones that
-    /// stopped short (once, not again from one such status to another). A request
+    /// stopped short (once a request: not the ones in `told`). A request
     /// not seen before counts when it was made since the last check (`sinceMs`):
     /// it can finish between two checks.
-    static func shelfarrChanges(_ requests: [ShelfarrRequest], before: [String: String], sinceMs: Int64)
+    static func shelfarrChanges(_ requests: [ShelfarrRequest], before: [String: String], sinceMs: Int64, told: Set<String> = [])
         -> (arrived: [ShelfarrRequest], stuck: [ShelfarrRequest]) {
         var arrived: [ShelfarrRequest] = [], stuck: [ShelfarrRequest] = []
         for r in requests {
@@ -239,7 +265,7 @@ final class Radar {
             guard was.map({ $0 != r.status }) ?? (sinceMs > 0 && (r.createdMs ?? 0) > sinceMs) else { continue }
             if r.isCompleted {
                 arrived.append(r)
-            } else if r.isStuck, !ShelfarrRequest.stuckStatuses.contains(was ?? "") {
+            } else if r.isStuck, !ShelfarrRequest.stuckStatuses.contains(was ?? ""), !told.contains(String(r.id)) {
                 stuck.append(r)
             }
         }
@@ -288,13 +314,14 @@ enum Notifier {
     }
 
     /// A book waiting for release is out, but Shelfarr has no result that surely is it
-    /// (`found`: it has some to pick from).
+    /// (`found`: it has some to pick from). False when notifications aren't allowed.
     @MainActor
-    static func readyToRequest(_ b: AudibleBook, found: Bool) async {
-        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return }
+    static func readyToRequest(_ b: AudibleBook, found: Bool) async -> Bool {
+        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return false }
         await post(id: "onrelease-\(b.asin)", title: "Ready to request \(b.title)",
-                   body: found ? "It's out. Pick the right book to send to Shelfarr." : "It's out, but Shelfarr didn't find it yet. Try again from its page.",
+                   body: found ? "It's out. Pick the right book to request on Shelfarr." : "It's out, but Shelfarr didn't find it yet. Try again from its page.",
                    info: ["open": "audible", "asin": b.asin])
+        return true
     }
 
     @MainActor

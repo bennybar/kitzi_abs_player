@@ -198,11 +198,13 @@ struct SeriesSweepView: View {
                 // Where you are.
                 VStack(spacing: 6) {
                     ProgressView(value: Double(i + 1), total: Double(qs.count))
-                    HStack {
-                        Button { step = .overview } label: { Label("Overview", systemImage: "chevron.left").font(.subheadline) }
+                    HStack(spacing: 12) {
+                        Button { step = .overview } label: { Label("Overview", systemImage: "chevron.left") }
                         Spacer()
-                        Text("\(i + 1) of \(qs.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        Button("Previous") { step = .question(i - 1) }.disabled(i == 0)
+                        Text("\(i + 1) of \(qs.count)").monospacedDigit().foregroundStyle(.secondary)
                     }
+                    .font(.subheadline)
                 }
                 Group {
                     switch qs[i] {
@@ -215,12 +217,6 @@ struct SeriesSweepView: View {
                 .id(i)
                 .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
                                                                     removal: .move(edge: .leading).combined(with: .opacity)))
-                HStack {
-                    Button("Back") { step = .question(i - 1) }.disabled(i == 0)
-                    Spacer()
-                    Button("Skip") { next(after: i) }
-                }
-                .font(.subheadline)
             }
         }
     }
@@ -277,7 +273,13 @@ struct SeriesSweepView: View {
                         Button { step = .question(i) } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(g.kind == .add ? g.to : "\(g.from) → \(g.to)").font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    // A rename on two lines: on one, the new name was cut off.
+                                    if g.kind == .rename {
+                                        Text(g.from).font(.subheadline).foregroundStyle(.secondary)
+                                        Text("→ \(g.to)").font(.subheadline.weight(.semibold))
+                                    } else {
+                                        Text(g.kind == .numbers ? g.title : g.to).font(.subheadline.weight(.semibold))
+                                    }
                                     Text("\(g.items.count) \(g.items.count == 1 ? "book" : "books")").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -306,7 +308,10 @@ struct SeriesSweepView: View {
         }
         .buttonStyle(.glassProminent)
         .disabled(sweep.pendingWrites == 0)
-        .padding(.horizontal, 16).padding(.bottom, 8)
+        // On glass: the list's rows showed through around the button.
+        .padding(8)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 33, style: .continuous))
+        .padding(.horizontal, 12).padding(.bottom, 8)
     }
 
     private func stat(_ value: String, _ label: String, _ color: Color) -> some View {
@@ -367,6 +372,7 @@ private struct GroupCard: View {
     let sweep: SeriesSweep
     let answered: () -> Void
     @State private var perBook = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var question: String {
         switch group.kind {
@@ -444,15 +450,18 @@ private struct GroupCard: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    Button { pick(false) } label: { Text("Keep Mine").font(.headline).frame(maxWidth: .infinity).frame(height: 50) }
+                    Button { pick(false) } label: { Text("Keep Mine").font(.headline).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity).frame(height: 50) }
                         .buttonStyle(.glass)
-                    Button { pick(true) } label: { Text("Use Audible's").font(.headline).frame(maxWidth: .infinity).frame(height: 50) }
+                    Button { pick(true) } label: { Text("Use Audible's").font(.headline).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity).frame(height: 50) }
                         .buttonStyle(.glassProminent)
                 }
-                if group.items.count > 1 {
-                    Button("Choose per book") { withAnimation(.kitzi) { perBook = true } }.font(.subheadline).frame(maxWidth: .infinity)
-                }
             }
+            HStack {
+                if !perBook, group.items.count > 1 { Button("Choose per Book") { withAnimation(.kitzi) { perBook = true } } }
+                Spacer()
+                Button("Skip", action: answered)
+            }
+            .font(.subheadline)
         }
         .padding(18)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -467,8 +476,11 @@ private struct GroupCard: View {
 
     /// A series name in a pill: yours (struck out when Audible's is chosen) or Audible's.
     private func side(_ label: String, _ name: String, strike: Bool, muted: Bool, accent: Bool = false) -> some View {
-        HStack(spacing: 10) {
-            Text(label.uppercased()).font(.caption2.weight(.bold)).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+        // The label above the name from XX Large text up: its fixed column broke "AUDIBLE" in two.
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Text(label.uppercased()).font(.caption2.weight(.bold)).foregroundStyle(.secondary).frame(width: stacked ? nil : 58, alignment: .leading)
             Text(name).font(.headline).strikethrough(strike).foregroundStyle(accent ? Color.accentColor : muted ? .secondary : .primary)
                 .lineLimit(2)
         }

@@ -29,6 +29,7 @@ struct HomeView: View {
                     shelves
                     VStack(alignment: .leading, spacing: 0) {
                         if settings.becauseFinished { BecauseYouFinishedRow { path.append($0) } }
+                        whatNextCard.padding(.horizontal, 16).padding(.bottom, 26)
                         browseCard
                     }
                     .id("allbooks")
@@ -72,6 +73,8 @@ struct HomeView: View {
                 case .yearReview: YearInReviewView()
                 case .health: LibraryHealthView()
                 case .sweep: SeriesSweepView().task { SeriesSweep.shared.scan() }
+                case .settings: SettingsView()
+                case .stats: StatsView()
                 }
             }
             #endif
@@ -135,6 +138,10 @@ struct HomeView: View {
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "yearreview" { path.append(DebugScreen.yearReview) }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "health" { path.append(DebugScreen.health) }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "sweep" { path.append(DebugScreen.sweep) }
+                if ProcessInfo.processInfo.environment["KITZI_TAB"] == "settings" { path.append(DebugScreen.settings) }
+                if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "stats" { path.append(DebugScreen.stats) }
+                // An Audible genre's page, pushed the way a tap on it does.
+                if let g = ProcessInfo.processInfo.environment["KITZI_TEST_GENRE_PUSH"] { path.append(AudibleGenre(id: g, name: "Science Fiction & Fantasy")) }
                 if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "narrators" {
                     path.append(BrowseRoute.narrators)
                 }
@@ -154,12 +161,15 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: FindBookRoute()) {
-                        HStack(spacing: 6) { Image(systemName: "text.magnifyingglass"); Text("Find Book") }.fixedSize()
+                        HStack(spacing: 6) { Image(systemName: "text.magnifyingglass"); Text("Browse Audible") }.fixedSize()
                     }
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     NavigationLink { StatsView().countlyView("Stats") } label: { Image(systemName: "chart.bar") }
+                        .accessibilityLabel("Listening Stats")
+                    NavigationLink { SettingsView().countlyView("Settings") } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
                 }
             }
         }
@@ -210,6 +220,27 @@ struct HomeView: View {
         }
     }
 
+    /// "What Next?" on its own, above the grid: picks from the books not started.
+    private var whatNextCard: some View {
+        let waiting = library.count(.notStarted)
+        return Button { path.append(WhatNextRoute()) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "sparkles").font(.title2).foregroundStyle(Color.accentColor).frame(width: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("What Next?").font(.headline)
+                    Text(waiting == 0 ? "Picks from your library" : "\(waiting) \(waiting == 1 ? "book" : "books") you haven't started")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .glassEffect(.regular.tint(Color.accentColor.opacity(0.18)).interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private struct BrowseTile { var title: String; var icon: String; var count: Int?; var go: () -> Void }
 
     /// All Books and the filters that have books (counted without sorting the
@@ -222,7 +253,6 @@ struct HomeView: View {
                 out.append(BrowseTile(title: f == .all ? "All Books" : f.label, icon: Self.icon(f), count: count) { path.append(AllBooksRoute(filter: f)) })
             }
         }
-        out.append(BrowseTile(title: "What Next?", icon: "sparkles", count: nil) { path.append(WhatNextRoute()) })
         if settings.radar {
             let n = Radar.shared.finds.count
             out.append(BrowseTile(title: "New Releases", icon: "dot.radiowaves.left.and.right", count: n > 0 ? n : nil) { path.append(ReleasesRoute()) })
@@ -363,5 +393,5 @@ struct BookListView: View {
 
 #if DEBUG
 /// Test hook screens (simulator screenshots).
-enum DebugScreen: Hashable { case yearReview, health, sweep }
+enum DebugScreen: Hashable { case yearReview, health, sweep, settings, stats }
 #endif

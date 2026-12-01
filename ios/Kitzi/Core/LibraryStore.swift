@@ -105,6 +105,8 @@ final class LibraryStore {
         libraryId = id
         Store.set(id, Store.libraryKey)
         books = []; byId = [:]; progress = [:]; serverShelves = nil
+        // (The radar's language is the library's.)
+        Store.set(nil, "radar_language")
         load(id)
     }
 
@@ -222,6 +224,7 @@ final class LibraryStore {
         // otherwise the server's reset (elsewhere) stands.
         for (id, p) in progress where next[id] == nil && Downloads.shared.isDownloaded(id)
             && Player.shared.localPosition(id)?.pending == true { next[id] = p }
+        for id in progress.keys where next[id] == nil { Player.shared.serverHasNone(id) }
         // Unchanged (the usual case): nothing redraws and nothing is written.
         if next != progress {
             progress = next
@@ -236,6 +239,7 @@ final class LibraryStore {
         let m = try await api.mediaProgress(id)
         guard let m, let row = Progress.from(m) else {
             if progress[id] != nil { progress[id] = nil; saveProgress() }
+            Player.shared.serverHasNone(id)
             return nil
         }
         if progress[id] != row { progress[id] = row; saveProgress() }
@@ -688,7 +692,8 @@ final class LibraryStore {
     // MARK: sign out
 
     /// Everything that belonged to the account: every library's cached books and
-    /// progress, the stats, queued bookmark edits, the covers. Downloads stay.
+    /// progress, the stats, queued bookmark edits, the covers, the radar's finds.
+    /// Downloads stay; ones still running are cancelled (their URLs are this server's).
     func clearForSignOut() {
         let dir = Store.supportDir
         for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
@@ -709,6 +714,8 @@ final class LibraryStore {
         Store.set(nil, "pending_bookmark_ops")
         Store.removeAll(prefixes: ["bookmarks_cache:", "last_full_sync_"])
         ImageLoader.shared.clearDisk()
+        Radar.shared.clear()
+        Downloads.shared.cancelPlans()
     }
 
     /// Queued edits only (a different account signed in on this device).

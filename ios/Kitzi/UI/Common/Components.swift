@@ -179,6 +179,24 @@ struct SectionHeader: View {
     }
 }
 
+/// A details row's label and value: side by side, or the label above from XX
+/// Large text up (the label's fixed column cut "Publisher" short there).
+struct LabelValue<Value: View>: View {
+    let label: String
+    @ViewBuilder var value: Value
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            Text(label).foregroundStyle(.secondary).frame(width: stacked ? nil : 84, alignment: .leading)
+            value
+        }
+    }
+}
+
 /// Audible star rating (tap opens Audible when enabled).
 struct StarsView: View {
     let book: Book

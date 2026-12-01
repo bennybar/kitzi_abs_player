@@ -20,11 +20,18 @@ struct YearReview {
     var busiestWeekday: String?
     var busiestDay: (date: Date, sec: Double)?
 
+    /// Gregorian whatever the device's calendar: the server's dates are, and a year here has 12 months.
+    static let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.locale = .current
+        return c
+    }()
+
     /// Built from the sessions (newest first, paged) and the library.
     @MainActor
     static func load(year: Int, library: LibraryStore) async -> YearReview? {
         var r = YearReview(year: year)
-        let cal = Calendar.current
+        let cal = Self.calendar
         guard let from = cal.date(from: DateComponents(year: year, month: 1, day: 1)),
               let to = cal.date(from: DateComponents(year: year + 1, month: 1, day: 1)) else { return nil }
         let dayFormat = DateFormatter()
@@ -107,7 +114,8 @@ struct YearReview {
 
 struct YearInReviewView: View {
     @Environment(LibraryStore.self) private var library
-    @State private var year = Calendar.current.component(.year, from: Date())
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var year = YearReview.calendar.component(.year, from: Date())
     @State private var review: YearReview?
     @State private var failed = false
     @State private var card: Image?
@@ -145,7 +153,7 @@ struct YearInReviewView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    let now = Calendar.current.component(.year, from: Date())
+                    let now = YearReview.calendar.component(.year, from: Date())
                     ForEach((now - 4...now).reversed(), id: \.self) { y in
                         Button(String(y)) { year = y }
                     }
@@ -181,7 +189,10 @@ struct YearInReviewView: View {
     }
 
     private func months(_ r: YearReview) -> some View {
-        let symbols = Calendar.current.shortMonthSymbols
+        // Single letters at large text sizes: twelve short names don't fit. (Each
+        // made unique with invisible spaces: the chart merges equal labels, J J J.)
+        let symbols = dynamicType >= .xxLarge ? YearReview.calendar.veryShortMonthSymbols.enumerated().map { "\($0.element)\(String(repeating: "\u{200B}", count: $0.offset))" }
+            : YearReview.calendar.shortMonthSymbols
         return VStack(alignment: .leading, spacing: 10) {
             Text("By Month").font(.headline)
             Chart(Array(r.perMonthSec.enumerated()), id: \.offset) { i, sec in
@@ -281,9 +292,10 @@ struct YearCard: View {
                 Text("\(Int((r.totalSec / 3600).rounded())) hours").font(.system(size: 44, weight: .heavy)).foregroundStyle(.white)
                     .contentTransition(.numericText())
                 HStack(spacing: 18) {
-                    stat("\(r.finished.count)", "finished")
+                    // (A zero isn't worth a place: "0 finished" led the card.)
+                    if !r.finished.isEmpty { stat("\(r.finished.count)", "finished") }
                     stat("\(r.days)", "days")
-                    stat("\(r.longestStreak)", "day streak")
+                    if r.longestStreak > 1 { stat("\(r.longestStreak)", "day streak") }
                 }
                 if let top = r.books.first {
                     HStack(spacing: 12) {

@@ -38,7 +38,13 @@ final class AppSettings {
     /// Notifications: new releases from the library's authors and series (and followed narrators).
     var radar: Bool { didSet { d.set(radar, forKey: "notify_new_releases") } }
     /// Notifications: a Shelfarr request has arrived in the library.
-    var notifyShelfarr: Bool { didSet { d.set(notifyShelfarr, forKey: "notify_shelfarr_ready") } }
+    var notifyShelfarr: Bool {
+        didSet {
+            d.set(notifyShelfarr, forKey: "notify_shelfarr_ready")
+            // Turned on: from the requests as they are now, not everything that changed while it was off.
+            if notifyShelfarr { Shelfarr.forgetStatuses() }
+        }
+    }
     var chapterTicks: Bool { didSet { d.set(chapterTicks, forKey: "ui_progress_bar_chapterized") } }
     var gridLayout: Bool { didSet { d.set(gridLayout, forKey: "ui_library_grid") } }
     /// Home shelves shown as a plain row of covers instead of a carousel

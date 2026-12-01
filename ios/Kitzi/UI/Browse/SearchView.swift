@@ -15,9 +15,7 @@ struct SearchView: View {
         let extra = serverResults.filter { library.byId[$0.id] == nil }
         List {
             if q.isEmpty {
-                ContentUnavailableView("Search Your Library", systemImage: "magnifyingglass",
-                                       description: Text("Titles, authors, series and narrators."))
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                // Audible first, under the field: below the hint it floated mid-screen.
                 Section {
                     NavigationLink(value: FindBookRoute()) {
                         Label("Browse Audible", systemImage: "text.magnifyingglass")
@@ -25,6 +23,9 @@ struct SearchView: View {
                 } footer: {
                     Text("Bestsellers by genre, and any book on Audible: ratings, reviews and what it's about.")
                 }
+                ContentUnavailableView("Search Your Library", systemImage: "magnifyingglass",
+                                       description: Text("Titles, authors, series and narrators."))
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
             } else {
                 Section("In Your Library") {
                     if found.isEmpty {

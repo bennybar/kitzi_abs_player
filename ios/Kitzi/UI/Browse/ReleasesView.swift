@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The radar's finds: books just out or coming from your authors, series and
 /// followed narrators that aren't in the library. Each opens its Audible page
-/// (Send to Shelfarr is there, and in its long-press menu).
+/// (Request on Shelfarr is there, and in its long-press menu).
 struct ReleasesView: View {
     @Environment(AppSettings.self) private var settings
     private let radar = Radar.shared

@@ -100,7 +100,7 @@ struct ShelfarrView: View {
                     do {
                         try await shelfarr.request(book)
                         Haptics.success()
-                        Toast.show("Requested \(book.title)")
+                        Toast.show("Requested \(book.title) on Shelfarr")
                     } catch {
                         Haptics.failure()
                         Toast.show(error.localizedDescription)
@@ -127,28 +127,23 @@ struct ShelfarrView: View {
     }
 
     private var requestsList: some View {
-        let open = shelfarr.requests.filter { !$0.isCompleted }
+        // Failed, not found, needs purchase: yours to sort out, so first.
+        let stuck = shelfarr.requests.filter(\.isStuck)
+        let open = shelfarr.requests.filter { !$0.isCompleted && !$0.isStuck }
         let completed = shelfarr.requests.filter(\.isCompleted)
         return List {
-            if !shelfarr.onRelease.isEmpty {
+            // Out, with no sure match on Shelfarr: waiting for you to pick the book.
+            let toPick = shelfarr.onRelease.filter { $0.needsPick == true }
+            let waiting = shelfarr.onRelease.filter { $0.needsPick != true }.sorted { $0.release < $1.release }
+            if !stuck.isEmpty || !toPick.isEmpty {
+                Section("Needs Attention") {
+                    ForEach(toPick) { releaseRow($0) }
+                    ForEach(stuck) { requestRow($0) }
+                }
+            }
+            if !waiting.isEmpty {
                 Section("Waiting for Release") {
-                    ForEach(shelfarr.onRelease.sorted { $0.release < $1.release }) { w in
-                        NavigationLink(value: AudibleASIN(asin: w.asin)) {
-                            HStack(spacing: 14) {
-                                AudibleCover(url: w.cover, size: 60)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(w.title).font(.headline).lineLimit(2)
-                                    if let a = w.author { Text(a).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
-                                    Text("Will request on \(w.release.formatted(date: .abbreviated, time: .omitted))")
-                                        .font(.footnote).foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                        .listRowBackground(Color.clear)
-                        .swipeActions {
-                            Button { shelfarr.cancelOnRelease(w.asin) } label: { Label("Cancel", systemImage: "calendar.badge.minus") }.tint(.red)
-                        }
-                    }
+                    ForEach(waiting) { releaseRow($0) }
                 }
             }
             if !open.isEmpty {
@@ -157,13 +152,36 @@ struct ShelfarrView: View {
                 }
             }
             if !completed.isEmpty {
-                Section("Completed") {
+                Section("Ready") {
                     ForEach(completed) { requestRow($0) }
                 }
             }
         }
         .listStyle(.plain)
         .refreshable { await load() }
+    }
+
+    /// A book set to be requested when it's out: opens its Audible page (where it's picked, once out).
+    private func releaseRow(_ w: Shelfarr.OnRelease) -> some View {
+        NavigationLink(value: AudibleASIN(asin: w.asin)) {
+            HStack(spacing: 14) {
+                AudibleCover(url: w.cover, size: 60)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(w.title).font(.headline).lineLimit(2)
+                    if let a = w.author { Text(a).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                    if w.needsPick == true {
+                        Text("Out now. Pick the book to request").font(.footnote).foregroundStyle(.orange)
+                    } else {
+                        Text("Will request on \(w.release.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.footnote).foregroundStyle(Color.accentColor)
+                    }
+                }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .swipeActions {
+            Button { shelfarr.cancelOnRelease(w.asin) } label: { Label("Cancel", systemImage: "calendar.badge.minus") }.tint(.red)
+        }
     }
 
     private func requestRow(_ r: ShelfarrRequest) -> some View {
@@ -325,7 +343,8 @@ struct ShelfarrRequestView: View {
 
             if let about, !about.isEmpty {
                 Section("About") {
-                    Text(about)
+                    // (Open Library's descriptions are Markdown.)
+                    Text((try? AttributedString(markdown: about, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(about))
                         .font(.subheadline)
                         .lineLimit(expanded ? nil : 6)
                         .contentShape(Rectangle())
@@ -472,7 +491,7 @@ struct ShelfarrSettingsView: View {
             }
             if shelfarr.configured {
                 Section {
-                    Toggle("Shelfarr tab", isOn: $s.showShelfarrTab)
+                    Toggle("Shelfarr Tab", isOn: $s.showShelfarrTab)
                 }
                 Section {
                     Button("Disconnect", role: .destructive) {

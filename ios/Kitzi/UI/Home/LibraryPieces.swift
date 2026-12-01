@@ -165,7 +165,7 @@ struct ListBookRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .coverZoomSource(zoomID ?? "", zoomID == nil ? nil : zoom, radius: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(book.title).font(.body).lineLimit(1)
+                Text(book.title).font(.body).lineLimit(showRating ? 2 : 1)
                 Text(book.author ?? "").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 if let p = library.progress[book.id], p.progress > 0, !p.isFinished {
                     ProgressView(value: p.progress).tint(.accentColor).frame(maxWidth: 140)

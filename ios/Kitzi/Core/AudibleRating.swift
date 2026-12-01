@@ -20,6 +20,8 @@ final class AudibleRating {
     }
     @ObservationIgnored private var memory: [String: Result] = [:]
     @ObservationIgnored private var inflight: [String: Task<Result?, Never>] = [:]
+    /// Matches undone (book id → ASINs).
+    @ObservationIgnored private var rejected = (Store.d.dictionary(forKey: "audible_rejected") as? [String: [String]]) ?? [:]
     /// Filling in the library's ratings (for the "Highest rated" sort): how many
     /// are done, of how many. Total 0 when it isn't running.
     private(set) var fillDone = 0
@@ -51,10 +53,16 @@ final class AudibleRating {
         Store.removeAll(prefixes: ["audible2:"])
     }
 
-    /// A match turned down (its ASIN undone): "no match" until the next week's search.
-    func reject(_ id: String) {
+    /// A match turned down (its ASIN undone): "no match" until the next week's
+    /// search, and that ASIN not saved to the book again.
+    func reject(_ id: String, asin: String?) {
         save(id, Result(asin: "", stars: 0, count: 0, at: Date().timeIntervalSince1970))
+        guard let asin else { return }
+        rejected[id, default: []].append(asin.uppercased())
+        Store.set(rejected, "audible_rejected")
     }
+
+    func isRejected(_ id: String, _ asin: String) -> Bool { rejected[id]?.contains(asin.uppercased()) == true }
 
     /// The rating already known (this session, or saved, however old), without asking Audible.
     func cached(_ id: String) -> Result? {

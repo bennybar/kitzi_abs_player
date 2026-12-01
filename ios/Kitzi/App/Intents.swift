@@ -17,7 +17,7 @@ private func resumeOrPlay(_ book: Book? = nil) async throws {
         if let why = await player.play(book) { throw PlaybackFailed(reason: why) }
         return
     }
-    if player.nowPlaying != nil { player.resume(); return }
+    if player.nowPlaying != nil || player.preparing { player.resume(); return }
     let library = LibraryStore.shared
     let last = Store.string(Store.lastItemKey).flatMap { library.byId[$0] }
     guard let b = last ?? library.continueListening.first else { throw PlaybackFailed(reason: "There's nothing to resume.") }

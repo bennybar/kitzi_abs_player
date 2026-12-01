@@ -278,7 +278,7 @@ enum AudibleCatalog {
 
 struct FindBookRoute: Hashable { var query = "" }
 
-/// Find Book: searches Audible's catalog, shown in Kitzi's own screens.
+/// Browse Audible: searches Audible's catalog, shown in Kitzi's own screens.
 struct FindBookView: View {
     var initialQuery = ""
     @State private var query = ""
@@ -348,7 +348,7 @@ struct FindBookView: View {
         }
         .kitziBackground()
         .shelfarrSending()
-        .navigationTitle("Find Book")
+        .navigationTitle("Audible")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, isPresented: $searchActive, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Title, author, narrator")
@@ -514,8 +514,10 @@ struct AudibleBookView: View {
                     }
                     if !book.narrators.isEmpty {
                         people(book.narrators, route: AudibleListRoute.narrator) {
-                            (Text("Narrated by ").foregroundStyle(.secondary) + Text(book.narrators.joined(separator: ", ")).foregroundStyle(Color.accentColor))
-                                .font(.subheadline)
+                            // The first three (a full cast ran half a screen); the menu has them all.
+                            let shown = book.narrators.prefix(3).joined(separator: ", ") + (book.narrators.count > 3 ? " +\(book.narrators.count - 3)" : "")
+                            (Text("Narrated by ").foregroundStyle(.secondary) + Text(shown).foregroundStyle(Color.accentColor))
+                                .font(.subheadline).lineLimit(2)
                         }
                     }
                     if let s = book.stars { AudibleStars(stars: s, count: book.ratingCount).font(.subheadline).padding(.top, 2) }
@@ -565,6 +567,7 @@ struct AudibleBookView: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10).padding(.vertical, 6)
             .glassEffect(.regular, in: Capsule())
+            .fixedSize()
     }
 
     @ViewBuilder private var actions: some View {
@@ -641,8 +644,7 @@ struct AudibleBookView: View {
     private func row(_ icon: String, _ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 22)
-            Text(label).foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
-            Text(value).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            LabelValue(label: label) { Text(value).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
         }
         .font(.subheadline)
     }
@@ -651,8 +653,7 @@ struct AudibleBookView: View {
     private func linkRow(_ icon: String, _ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: icon.isEmpty ? "tag" : icon).foregroundStyle(Color.accentColor).frame(width: 22).opacity(icon.isEmpty ? 0 : 1)
-            Text(label).foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
-            Text(value).foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading)
+            LabelValue(label: label) { Text(value).foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, alignment: .leading) }
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }
         .font(.subheadline)
@@ -681,32 +682,38 @@ struct SimilarBooksRow: View {
 
     var body: some View {
         // A placeholder keeps the .task running when there's nothing to show yet.
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 0) {
             Color.clear.frame(height: 0)
-            if !loaded {
-                // Its place held while Audible answers, so the page doesn't jump.
-                Text("Listeners Also Enjoyed").font(.title3.bold())
-                LoadingBlock(height: CarouselSize.cover, radius: 28)
-            } else if !similar.isEmpty {
-                Text("Listeners Also Enjoyed").font(.title3.bold())
-                KeylineCarousel(
-                    items: similar,
-                    height: CarouselSize.cover,
-                    keylines: { w in
-                        // One big cover, a medium and a small one peeking, as on Home.
-                        let small: CGFloat = 40, medium = w * 0.2
-                        return [w - medium - small - 16, medium, small]
-                    },
-                    onTap: { opened = $0 },
-                    label: { $0.title },
-                    audibleMenu: { $0 }
-                ) { s, fullness in
-                    AudibleCarouselCover(book: s, inLibrary: owned.contains(s.asin), fullness: fullness)
+            if !loaded || !similar.isEmpty {
+                // A card with its title inside, like About, Reviews and Bookmarks.
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Listeners Also Enjoyed").font(.headline).padding(.horizontal, 16)
+                    if !loaded {
+                        // Its place held while Audible answers, so the page doesn't jump.
+                        LoadingBlock(height: CarouselSize.cover, radius: 28).padding(.horizontal, 16)
+                    } else {
+                        KeylineCarousel(
+                            items: similar,
+                            height: CarouselSize.cover,
+                            keylines: { w in
+                                // One big cover, a medium and a small one peeking, as on Home.
+                                let small: CGFloat = 40, medium = w * 0.2
+                                return [w - medium - small - 16, medium, small]
+                            },
+                            onTap: { opened = $0 },
+                            label: { $0.title },
+                            audibleMenu: { $0 }
+                        ) { s, fullness in
+                            AudibleCarouselCover(book: s, inLibrary: owned.contains(s.asin), fullness: fullness)
+                        }
+                    }
                 }
-                .padding(.horizontal, -16)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         // Its own gap below, only when there's something (see AudibleReviewsCard).
         .padding(.bottom, loaded && similar.isEmpty ? 0 : 18)
         .navigationDestination(item: $opened) { AudibleBookView(book: $0) }
@@ -770,8 +777,8 @@ struct AudibleCarouselCover: View {
     }
 }
 
-/// "Send to Shelfarr" for an Audible book (see `ShelfarrSend`). "Requested on
-/// Shelfarr · Status" once it is (tap: the request); "Request Again" when that
+/// "Request on Shelfarr" for an Audible book (see `ShelfarrSend`). "Requested ·
+/// Status" once it is (tap: the request); "Request Again" when that
 /// failed. An upcoming book: "Request When Released", then "Will request on 12 Mar"
 /// with Cancel. Nothing when Shelfarr isn't set up. `compact`: a small button (on a card).
 struct ShelfarrSendButton: View {
@@ -788,7 +795,7 @@ struct ShelfarrSendButton: View {
                 if let r = existing, !r.isFailed {
                     Button { opened = r } label: {
                         HStack(spacing: 4) {
-                            Label("Requested on Shelfarr · \(r.statusLabel)", systemImage: "tray.and.arrow.down")
+                            Label("Requested · \(r.statusLabel)", systemImage: "tray.and.arrow.down")
                             Image(systemName: "chevron.right").imageScale(.small)
                         }
                         .font(compact ? .caption : .subheadline).foregroundStyle(.secondary)
@@ -805,7 +812,7 @@ struct ShelfarrSendButton: View {
                 } else {
                     let b = upcoming
                         ? button("Request When Released", "calendar.badge.clock", action: { Shelfarr.shared.requestOnRelease(book) })
-                        : button(existing == nil ? "Send to Shelfarr" : "Request Again", "tray.and.arrow.down.fill", action: { Task { await send.start(book) } })
+                        : button(existing == nil ? "Request on Shelfarr" : "Request Again", "tray.and.arrow.down.fill", action: { Task { await send.start(book) } })
                     if compact {
                         b.font(.subheadline.weight(.semibold)).buttonStyle(.glass)
                     } else {
@@ -849,6 +856,9 @@ private struct AudibleSampleButton: View {
     let url: URL
     @State private var player: AVPlayer?
     @State private var progress = 0.0
+    /// The book was playing when the sample started: it plays on afterwards.
+    @State private var resumeBook = false
+    @State private var sleepWasOn = false
 
     var body: some View {
         Button {
@@ -877,6 +887,9 @@ private struct AudibleSampleButton: View {
             }
         }
         .onDisappear { stop() }
+        // The book (or another) was started meanwhile: not both at once.
+        .onChange(of: Player.shared.isPlaying) { _, playing in if playing { resumeBook = false; stop() } }
+        .onChange(of: SleepTimer.shared.mode) { _, mode in if mode == .off, sleepWasOn { stop() } }
         #if DEBUG
         // Test hook (simulator screenshots): start it.
         .task { if ProcessInfo.processInfo.environment["KITZI_TEST_SAMPLE"] != nil { play() } }
@@ -884,7 +897,9 @@ private struct AudibleSampleButton: View {
     }
 
     private func play() {
-        Player.shared.pause()
+        resumeBook = Player.shared.isPlaying
+        sleepWasOn = SleepTimer.shared.mode != .off
+        Player.shared.pause(keepSleep: true)
         let p = AVPlayer(url: url)
         p.play()
         player = p
@@ -892,9 +907,13 @@ private struct AudibleSampleButton: View {
     }
 
     private func stop() {
+        guard player != nil else { return }
         player?.pause()
         player = nil
         progress = 0
+        // (Not if the sleep timer ran out during the sample.)
+        if resumeBook, !sleepWasOn || SleepTimer.shared.mode != .off { Player.shared.resume() }
+        resumeBook = false
     }
 }
 

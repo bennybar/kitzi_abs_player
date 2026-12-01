@@ -134,7 +134,10 @@ enum SeriesSync {
         guard let audible = await audibleSeries([asin.uppercased()])[asin.uppercased()], !audible.isEmpty else {
             return "Audible doesn't list \(book.title) in a series (in your library's language)."
         }
-        return await save(book.id) { merge(server: $0, audible: audible) }.error
+        let saved = await save(book.id) { merge(server: $0, audible: audible) }
+        // In the Changes Log, with Undo.
+        SeriesSweep.shared.record(book, saved)
+        return saved.error
     }
 
     /// What a save did: the series before and after (nil before: the server

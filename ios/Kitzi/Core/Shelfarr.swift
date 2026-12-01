@@ -40,6 +40,8 @@ struct ShelfarrRequest: Identifiable {
         switch status {
         case "not_found": return "Not Found"
         case "awaiting_purchase": return "Needs Purchase"
+        case "pending": return "Queued"
+        case "completed": return "Ready"
         default: return status.capitalized
         }
     }
@@ -126,8 +128,13 @@ final class Shelfarr {
         var author: String?
         var cover: URL?
         var release: Date
+        /// Out, but Shelfarr has no sure match and no notification could say so: it
+        /// waits here to be picked from its Audible page.
+        var needsPick: Bool?
         var id: String { asin }
     }
+    /// `sendReleased` is running (the app opening and a background refresh both start it).
+    @ObservationIgnored private(set) var sendingReleased = false
     private(set) var onRelease: [OnRelease] {
         didSet { Store.set(try? JSONEncoder().encode(onRelease), "shelfarr_on_release") }
     }
@@ -173,7 +180,7 @@ final class Shelfarr {
         if hasLogin, try await !webLogin(base: base, username: username, password: password) {
             throw Failure(message: "Shelfarr rejected the username or password.")
         }
-        if base != baseURL { sent = [:] }
+        if base != baseURL { sent = [:]; Self.forgetStatuses() }
         baseURL = base
         self.token = token
         Keychain.set(base, "shelfarr_url")
@@ -188,10 +195,17 @@ final class Shelfarr {
         refreshedAt = nil
         sent = [:]
         onRelease = []
+        Self.forgetStatuses()
         web = URLSession(configuration: .ephemeral)
         Keychain.set(nil, "shelfarr_url")
         Keychain.set(nil, "shelfarr_token")
         setLogin(nil, nil)
+    }
+
+    /// The statuses the notifications compare with are one server's: forgotten, the
+    /// next check only notes them (no burst of old news).
+    static func forgetStatuses() {
+        for k in ["shelfarr_statuses", "shelfarr_stuck_told", "shelfarr_checked_at"] { Store.set(nil, k) }
     }
 
     private func setLogin(_ username: String?, _ password: String?) {
@@ -328,6 +342,8 @@ final class Shelfarr {
     func requestOnRelease(_ book: AudibleBook) {
         guard let day = book.releaseDay, onRelease(book.asin) == nil else { return }
         onRelease.append(OnRelease(asin: book.asin, title: book.title, author: book.author, cover: book.thumbURL, release: day))
+        // It may need a pick when it's out: a notification says so.
+        Task { _ = await Notifier.authorize() }
     }
 
     func cancelOnRelease(_ asin: String) { onRelease.removeAll { $0.asin == asin } }
@@ -336,6 +352,11 @@ final class Shelfarr {
     /// has them, else a notification to pick one (it opens the book's Audible page).
     /// One that can't be checked now (Audible or Shelfarr unreachable) waits for the next time.
     func sendReleased() async {
+        guard !sendingReleased, onRelease.contains(where: { $0.release <= Date() }) else { return }
+        sendingReleased = true
+        defer { sendingReleased = false }
+        // The requests as they are now: "already requested" is read from them.
+        guard (try? await refresh()) != nil else { return }
         for w in onRelease where w.release <= Date() {
             guard let book = try? await AudibleCatalog.product(w.asin) else { continue }
             if let day = book.releaseDay, day > Date() {
@@ -347,15 +368,21 @@ final class Shelfarr {
                 cancelOnRelease(w.asin)
                 continue
             }
-            guard let outcome = try? await sendIfExact(book) else { continue }
-            cancelOnRelease(w.asin)
+            // (One waiting for a pick isn't searched for again: only the checks above.)
+            guard w.needsPick != true, let outcome = try? await sendIfExact(book) else { continue }
             #if DEBUG
             print("KITZITEST onrelease \(book.title) \(outcome)")
             #endif
+            let found: Bool
             switch outcome {
-            case .sent: break
-            case .choose: await Notifier.readyToRequest(book, found: true)
-            case .notFound: await Notifier.readyToRequest(book, found: false)
+            case .sent: continue
+            case .choose: found = true
+            case .notFound: found = false
+            }
+            if await Notifier.readyToRequest(book, found: found) {
+                cancelOnRelease(w.asin)
+            } else if let i = onRelease.firstIndex(where: { $0.asin == w.asin }) {
+                onRelease[i].needsPick = true
             }
         }
     }
@@ -369,7 +396,10 @@ final class Shelfarr {
         _ = try await call("/api/v1/requests", method: "POST", body: body)
         try? await refresh()
         let made = requests.filter { $0.workId == book.workId }.max { $0.id < $1.id }
-        if let asin { sent[asin] = Sent(requestId: made?.id, workId: book.workId, title: book.title, author: book.author) }
+        if let asin {
+            sent[asin] = Sent(requestId: made?.id, workId: book.workId, title: book.title, author: book.author)
+            cancelOnRelease(asin)
+        }
         // Its first status, so the radar sees it change (to "Ready to listen") even
         // when it's done before the next check.
         if let made {

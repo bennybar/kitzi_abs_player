@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Send to Shelfarr, for a button or a screen's rows: Shelfarr is searched for the
+/// Request on Shelfarr, for a button or a screen's rows: Shelfarr is searched for the
 /// book; the one result that surely is it is requested, else you pick from the
 /// results (the sheet `shelfarrPicker` shows).
 @Observable
@@ -36,7 +36,7 @@ final class ShelfarrSend {
         do {
             try await Shelfarr.shared.request(m, asin: book.asin)
             Haptics.success()
-            Toast.show("Sent \(m.title) to Shelfarr")
+            Toast.show("Requested \(m.title) on Shelfarr")
         } catch {
             Haptics.failure()
             Toast.show(error.localizedDescription)
@@ -55,10 +55,10 @@ extension View {
         }
     }
 
-    /// Send to Shelfarr from this screen's rows (`shelfarrActions`), its picker shown here.
+    /// Request on Shelfarr from this screen's rows (`shelfarrActions`), its picker shown here.
     func shelfarrSending() -> some View { modifier(ShelfarrSending()) }
 
-    /// An Audible book's long-press menu (and swipe, in a list): Send to Shelfarr, or
+    /// An Audible book's long-press menu (and swipe, in a list): Request on Shelfarr, or
     /// Request When Released for an upcoming one. Only with Shelfarr set up, for a
     /// book that isn't in the library or requested already. `preview`: the cover as
     /// the menu's preview (a carousel's touch area has nothing to show).
@@ -98,7 +98,7 @@ private struct ShelfarrActions: ViewModifier {
     @ViewBuilder private func action(_ send: ShelfarrSend) -> some View {
         let shelfarr = Shelfarr.shared
         if (book.releaseDay ?? .distantPast) <= Date() {
-            Button("Send to Shelfarr", systemImage: "tray.and.arrow.down") { Task { await send.start(book) } }
+            Button("Request on Shelfarr", systemImage: "tray.and.arrow.down") { Task { await send.start(book) } }
         } else if shelfarr.onRelease(book.asin) != nil {
             Button("Don't Request When Released", systemImage: "calendar.badge.minus") { shelfarr.cancelOnRelease(book.asin) }
         } else {
@@ -131,7 +131,7 @@ struct AudibleStateBadge: View {
 /// "Request 3 Missing" for a series: its books that are out, not in the library and
 /// not requested, sent after a confirmation, one at a time. Those Shelfarr surely
 /// has are requested; the rest are listed afterwards, each to pick from. Shown for
-/// two or more (one has its own Send to Shelfarr).
+/// two or more (one has its own Request on Shelfarr).
 struct ShelfarrBulkRequest: View {
     let books: [AudibleBook]
     @State private var send = ShelfarrSend()
@@ -211,7 +211,7 @@ struct ShelfarrBulkRequest: View {
             }
         }
         progress = nil
-        summary = ["Sent \(sent)", notFound > 0 ? "\(notFound) not found" : nil, failed > 0 ? "\(failed) failed" : nil, why]
+        summary = ["Requested \(sent)", notFound > 0 ? "\(notFound) not found" : nil, failed > 0 ? "\(failed) failed" : nil, why]
             .compactMap { $0 }.joined(separator: " · ")
         if sent > 0 { Haptics.success() } else if failed > 0 { Haptics.failure() }
     }

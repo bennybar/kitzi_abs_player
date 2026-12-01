@@ -45,7 +45,8 @@ struct MainView: View {
     @State private var tab: String = {
         #if DEBUG
         // Test hook (simulator screenshots): start on a given tab.
-        if let t = ProcessInfo.processInfo.environment["KITZI_TAB"] { return t }
+        // (Settings isn't a tab: HomeView's hook pushes it.)
+        if let t = ProcessInfo.processInfo.environment["KITZI_TAB"], t != "settings" { return t }
         #endif
         return "books"
     }()
@@ -56,23 +57,31 @@ struct MainView: View {
     private static let testShelfarrTab = false
     #endif
 
+    /// The optional tabs turned on, in the bar's order. Only the first three are
+    /// shown, beside Library, Downloads and Search: more went into a "More" tab,
+    /// which took Search with it.
+    static func optionalTabs(_ settings: AppSettings) -> [String] {
+        [("queue", settings.showQueueTab), ("series", settings.showSeriesTab), ("authors", settings.showAuthorsTab),
+         ("shelfarr", (settings.showShelfarrTab || testShelfarrTab) && Shelfarr.shared.configured)].filter(\.1).map(\.0)
+    }
+
     var body: some View {
+        let optional: Set<String> = Set(Self.optionalTabs(settings).prefix(3))
         TabView(selection: $tab) {
             Tab("Library", systemImage: "books.vertical", value: "books") { HomeView() }
-            if settings.showSeriesTab {
-                Tab("Series", systemImage: "rectangle.stack", value: "series") { NavigationStack { SeriesView().countlyView("Series").kitziDestinations() } }
-            }
-            if settings.showAuthorsTab {
-                Tab("Authors", systemImage: "person.2", value: "authors") { NavigationStack { AuthorsView().countlyView("Authors").kitziDestinations() } }
-            }
-            if settings.showQueueTab {
+            if optional.contains("queue") {
                 Tab("Queue", systemImage: "list.bullet", value: "queue") { NavigationStack { QueueView().countlyView("Queue").kitziDestinations() } }
             }
-            if (settings.showShelfarrTab || Self.testShelfarrTab) && Shelfarr.shared.configured {
+            if optional.contains("series") {
+                Tab("Series", systemImage: "rectangle.stack", value: "series") { NavigationStack { SeriesView().countlyView("Series").kitziDestinations() } }
+            }
+            if optional.contains("authors") {
+                Tab("Authors", systemImage: "person.2", value: "authors") { NavigationStack { AuthorsView().countlyView("Authors").kitziDestinations() } }
+            }
+            if optional.contains("shelfarr") {
                 Tab("Shelfarr", systemImage: "tray.and.arrow.down", value: "shelfarr") { NavigationStack { ShelfarrView().countlyView("Shelfarr").kitziDestinations() } }
             }
             Tab("Downloads", systemImage: "arrow.down.circle", value: "downloads") { NavigationStack { DownloadsView().countlyView("Downloads").kitziDestinations() } }
-            Tab("Settings", systemImage: "gearshape", value: "settings") { NavigationStack { SettingsView().countlyView("Settings").kitziDestinations() } }
             // The system's search tab (its own button beside the bar): the library, and Audible.
             Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
                 NavigationStack { SearchView().countlyView("Search").kitziDestinations() }
@@ -139,6 +148,7 @@ struct MainView: View {
                 return
             }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "playertest" { await PlayerTests.run(); return }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "flushtest" { await PlayerTests.flush(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "radartest" { await RadarTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "effectstest" { await EffectsTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "seriestest" { await SeriesTests.run(); return }
@@ -186,6 +196,7 @@ struct MainView: View {
                 player.appForegrounded()
                 // The countdown on screen again (the timer slept while nothing showed it).
                 SleepTimer.shared.wake()
+                player.showFinishedOffer()
                 Task {
                     await library.quietRefresh()
                     await Radar.shared.checkAll()
@@ -346,6 +357,8 @@ struct LoginView: View {
             PlayQueue.shared.clear()
             Shelfarr.shared.clear()
             Achew.shared.clear()
+            Radar.shared.followedNarrators = []
+            SeriesSweep.shared.clearLog()
         }
         Store.set(account, "last_account")
         await LibraryStore.shared.ensureLibrary()

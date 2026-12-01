@@ -30,6 +30,7 @@ struct QueueView: View {
                             BookRow(book: b)
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
                         .swipeActions {
                             Button { removing = b } label: { Label("Remove", systemImage: "trash") }.tint(.red)
                         }

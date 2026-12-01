@@ -34,6 +34,14 @@ struct StatsView: View {
                         .glassEffect(.regular.tint(Color.accentColor.opacity(0.25)).interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                NavigationLink { LibraryHealthView().countlyView("Library Health") } label: {
+                    Label("Library Health", systemImage: "stethoscope")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
+                .buttonStyle(.plain)
                 Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                     GridRow {
                         tile("Today", Format.hm(library.todaySec), "clock")
@@ -76,7 +84,7 @@ struct StatsView: View {
                 topSection("Top Narrators", top.narrators, icon: "mic")
 
                 if top.books.isEmpty {
-                    Text("Top books, authors and narrators come from listening on this device (Settings → Detailed listening history).")
+                    Text("Top books, authors and narrators come from listening on this device (Settings → Detailed Listening History).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

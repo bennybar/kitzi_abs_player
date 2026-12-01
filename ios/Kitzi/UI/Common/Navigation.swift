@@ -44,6 +44,7 @@ struct AuthorDetailView: View {
     @Environment(LibraryStore.self) private var library
     @State private var info: LibraryStore.AuthorInfo?
     @State private var expanded = false
+    @State private var showTitle = false
 
     var body: some View {
         let books = library.booksByAuthor(name)
@@ -67,7 +68,7 @@ struct AuthorDetailView: View {
                     Text(name).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                     Text("\(books.count) book\(books.count == 1 ? "" : "s")").foregroundStyle(.secondary)
                     if let d = info?.description, !d.isEmpty {
-                        Text(d.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+                        Text(BookDetailView.stripHTML(d))
                             .font(.subheadline)
                             .lineLimit(expanded ? nil : 5)
                         Button(expanded ? "Less" : "More") { withAnimation(.kitzi) { expanded.toggle() } }.font(.subheadline)
@@ -93,8 +94,12 @@ struct AuthorDetailView: View {
         }
         .kitziBackground(grouped: true)
         .environment(\.coverZoom, zoom)
-        .navigationTitle(name)
+        // The name is on the page; in the bar once it has scrolled away (as on a book's page).
+        .navigationTitle(showTitle ? name : "")
         .navigationBarTitleDisplayMode(.inline)
+        .onScrollGeometryChange(for: Bool.self, of: { $0.contentOffset.y + $0.contentInsets.top > 190 }) { _, past in
+            showTitle = past
+        }
         .task(id: name) { info = await library.authorInfo(name) }
     }
 

@@ -181,7 +181,7 @@ extension AudibleCatalog {
 
 // MARK: genres
 
-/// Find Book before anything is typed: Audible's genres.
+/// Browse Audible before anything is typed: Audible's genres.
 struct AudibleGenresList: View {
     @State private var genres: [AudibleGenre]?
     @State private var failed = false
@@ -356,7 +356,7 @@ struct AudibleReviewsCard: View {
 
 /// A series' page as a ladder: every book in order, yours and the ones Audible
 /// has that aren't here (or are coming), each of those with its Audible page
-/// and Send to Shelfarr. Your books alone until Audible answers.
+/// and Request on Shelfarr. Your books alone until Audible answers.
 struct SeriesLadder: View {
     let series: String
     let books: [Book]
@@ -589,7 +589,7 @@ struct AudibleListView: View {
 // MARK: next in series
 
 /// On a library book's page: the next book of its series on Audible, opening the
-/// library's copy when it's here, else its Audible page (with Send to Shelfarr).
+/// library's copy when it's here, else its Audible page (with Request on Shelfarr).
 struct NextInSeriesCard: View {
     let book: Book
     @Environment(LibraryStore.self) private var library
@@ -682,7 +682,7 @@ struct NextInSeriesCard: View {
 
 /// On a book's page: its whole series as a strip of covers in order (yours, the
 /// one you're on ringed, and Audible's missing or coming ones dimmed), "You
-/// have 2 of 3", the full series page, and Send to Shelfarr for the next one
+/// have 2 of 3", the full series page, and Request on Shelfarr for the next one
 /// when it's missing. The server's series, else Audible's.
 struct SeriesStripCard: View {
     let book: Book

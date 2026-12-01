@@ -43,11 +43,16 @@ struct DownloadsView: View {
             if !done.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .firstTextBaseline) {
+                        let used = HStack(alignment: .firstTextBaseline) {
                             Text(Format.size(downloads.totalBytes)).font(.title2.weight(.bold))
                             Text("in \(done.count) \(done.count == 1 ? "book" : "books")").foregroundStyle(.secondary)
-                            Spacer()
-                            if let free = freeBytes { Text("\(Format.size(free)) free").font(.subheadline).foregroundStyle(.secondary) }
+                        }
+                        .lineLimit(1).fixedSize()
+                        let free = freeBytes.map { Text("\(Format.size($0)) free").font(.subheadline).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+                        // On one line; at large text sizes "276.3 MB" broke in two, so the free space goes under.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline) { used; Spacer(); free }
+                            VStack(alignment: .leading, spacing: 2) { used; free }
                         }
                         if !finished.isEmpty {
                             // The quick win: books you've finished that are still here.
@@ -127,7 +132,8 @@ struct DownloadsView: View {
                 if !done.isEmpty { Text("On This Device") }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(settings.wifiOnlyDownloads ? "Downloads use Wi-Fi only (change in Settings)." : "Downloads use Wi-Fi or cellular (change in Settings).")
+                    Text(settings.wifiOnlyDownloads ? "Downloads use Wi-Fi only." : "Downloads use Wi-Fi or cellular.")
+                    NavigationLink("Change in Settings") { SettingsView().countlyView("Settings") }.font(.footnote)
                 }
             }
         }

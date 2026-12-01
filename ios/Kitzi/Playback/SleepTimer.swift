@@ -49,7 +49,7 @@ final class SleepTimer {
         }
     }
 
-    /// Back in the foreground: counts on screen again at once.
+    /// Back in the foreground, or the position or speed moved: counts again at once.
     func wake() {
         guard mode != .off else { return }
         task?.cancel()
@@ -65,14 +65,14 @@ final class SleepTimer {
     }
 
     private func run() {
-        let bookId = Player.shared.nowPlaying?.book.id
+        // (Not tied to the book: the player cancels it with the book, and keeps it
+        // through a reload and into the queue's next book.)
         // The chapter end is fixed when the timer starts (and re-fixed only after a
         // seek): re-reading the "current" chapter near its end could already see the
         // next one, and the timer would play through it.
         task = Task {
             while !Task.isCancelled {
                 let p = Player.shared
-                if p.nowPlaying?.book.id != bookId { cancel(); return }
                 switch mode {
                 case .off: return
                 case .duration(let ends):

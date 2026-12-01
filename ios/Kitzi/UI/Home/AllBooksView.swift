@@ -115,6 +115,7 @@ struct AllBooksView: View {
             ListBookRow(book: b, zoomID: "alll-\(b.id)", showRating: sort == .ratingDesc)
         }
             .bookContextMenu(b)
+            .listRowBackground(Color.clear)
     }
 
     /// Books grouped by the first letter of the title ("#" for the rest), in order.

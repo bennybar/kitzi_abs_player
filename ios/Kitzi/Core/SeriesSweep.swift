@@ -18,7 +18,7 @@ final class SeriesSweep {
     }
 
     enum Kind: Int, CaseIterable { case rename, numbers, add
-        var title: String { ["Renamed", "Book Numbers", "New Series"][rawValue] }
+        var title: String { ["Different Name", "Book Numbers", "New Series"][rawValue] }
         var icon: String { ["character.cursor.ibeam", "number", "plus.circle"][rawValue] }
     }
 
@@ -79,11 +79,20 @@ final class SeriesSweep {
     var spellings: [Spelling] = []
     private(set) var log: [LogEntry] = []
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Stop was asked while saving: after the book being saved.
+    @ObservationIgnored private var stopping = false
 
     private static let logFile = Store.supportDir.appendingPathComponent("series_log.json")
 
     private init() {
         if let d = try? Data(contentsOf: Self.logFile), let l = try? JSONDecoder().decode([LogEntry].self, from: d) { log = l }
+    }
+
+    /// A series change made outside a sweep (a book's "Update Series from Audible"), logged with Undo.
+    func record(_ book: Book, _ saved: SeriesSync.Saved) {
+        guard let before = saved.before, saved.error != nil || !SeriesSync.same(before, saved.after) else { return }
+        log.append(LogEntry(at: Date(), bookId: book.id, title: book.title, before: before, after: saved.after, error: saved.error))
+        saveLog()
     }
 
     private func saveLog() {
@@ -232,11 +241,12 @@ final class SeriesSweep {
         guard !plan.isEmpty else { phase = .finished(saved: 0, failed: 0); return }
         task?.cancel()
         phase = .applying(done: 0, total: plan.count)
+        stopping = false
         let sweep = UUID()
         task = Task {
             var saved = 0, failed = 0
             for (i, p) in plan.enumerated() {
-                if Task.isCancelled { break }
+                if stopping { break }
                 current = p.book
                 let r = await SeriesSync.save(p.book.id, p.target)
                 if r.error == nil, let before = r.before, SeriesSync.same(before, r.after) {
@@ -257,7 +267,14 @@ final class SeriesSweep {
         }
     }
 
-    func stop() { task?.cancel() }
+    /// Stops saving after the current book (cancelling would lose track of a save in flight).
+    func stop() { stopping = true }
+
+    /// The log belongs to the server it was written to (another account signed in).
+    func clearLog() {
+        log = []
+        try? FileManager.default.removeItem(at: Self.logFile)
+    }
 
     func reset() {
         task?.cancel()
@@ -278,7 +295,7 @@ final class SeriesSweep {
         if entry.asin != nil {
             // Saved only where there was none: back to none, and the match not used again.
             error = await API.shared.setAsin(entry.bookId, "") ? nil : "Couldn't undo the Audible match for \(entry.title)."
-            if error == nil { AudibleRating.shared.reject(entry.bookId) }
+            if error == nil { AudibleRating.shared.reject(entry.bookId, asin: entry.asin) }
         } else {
             error = await SeriesSync.save(entry.bookId) { _ in entry.before }.error
         }

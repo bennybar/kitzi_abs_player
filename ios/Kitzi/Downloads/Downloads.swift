@@ -75,6 +75,10 @@ final class Downloads {
             plans = p
             for id in p.keys { states[id] = .queued }
         }
+        // A failed download's tracks from an earlier run (nothing lists them any more).
+        for id in (try? FileManager.default.contentsOfDirectory(atPath: Self.booksDir.path)) ?? [] where states[id] == nil {
+            try? FileManager.default.removeItem(at: Self.booksDir.appendingPathComponent(id))
+        }
         Self.watchNetwork(pathMonitor)
         _ = session // reconnect to the background session's tasks
         Task { await reconcile() }
@@ -275,6 +279,9 @@ final class Downloads {
     func delete(_ id: String) { cancel(id) }
 
     func deleteAll() { for id in Array(states.keys) { delete(id) } }
+
+    /// The downloads still running, cancelled (sign-out: their URLs are that server's).
+    func cancelPlans() { for id in Array(plans.keys) { removeNow(id) } }
 
     /// Tasks iOS still has, matched to plans (after a relaunch).
     private func reconcile() async {

@@ -1,13 +1,21 @@
 import SwiftUI
 
+/// Close Audible matches waiting for a yes or no (Check These). Kept while the
+/// app runs: as the screen's own state they were gone after leaving it.
+@Observable
+final class HealthChecks {
+    static let shared = HealthChecks()
+    var toCheck: [(book: Book, match: AudibleBook)] = []
+}
+
 /// What the library's books are missing (a cover, a description, the narrator,
-/// Audible's id, chapters), each with a fix from Audible: the server's Quick
-/// Match (fills only what's missing), Audible's id, or Audible's chapters.
+/// an Audible match, chapters), each with a fix from Audible: the server's Quick
+/// Match (fills only what's missing), the Audible match, or Audible's chapters.
+/// Series have their own screen (Sweep Series with Audible).
 struct LibraryHealthView: View {
     enum Issue: String, CaseIterable, Identifiable {
         case cover = "No Cover", description = "No Description", narrator = "No Narrator",
-             asin = "Not Matched to Audible", chapters = "No Chapters",
-             noSeries = "No Series", series = "Series Differs from Audible"
+             asin = "Not Matched to Audible", chapters = "No Chapters"
         var id: String { rawValue }
         var icon: String {
             switch self {
@@ -16,26 +24,21 @@ struct LibraryHealthView: View {
             case .narrator: "mic"
             case .asin: "link"
             case .chapters: "list.bullet"
-            case .noSeries: "books.vertical"
-            case .series: "arrow.triangle.swap"
             }
         }
         var fix: String {
             switch self {
-            case .asin: "Match"
-            case .chapters: "Chapters"
-            case .series, .noSeries: "Sync"
-            default: "Quick Match"
+            case .asin: "Match to Audible"
+            case .chapters: "Get Chapters"
+            default: "Fill from Audible"
             }
         }
         var explain: String {
             switch self {
             case .cover, .description, .narrator:
-                "Quick Match asks your server to fill in what's missing from Audible. What the book already has is kept."
-            case .asin: "Finds the book on Audible and saves its id to your server when the title, author and length match, so ratings, reviews and series work directly. Close matches are listed to check. Each is in the log, with Undo."
+                "Fill from Audible asks your server to fill in what's missing. What the book already has is kept."
+            case .asin: "Finds the book on Audible and saves the match to your server when the title, author and length agree, so ratings, reviews and series work directly. Close matches are listed to check. Each is in the log, with Undo."
             case .chapters: "Long books with one chapter or none. Shows Audible's chapters to compare before you apply them."
-            case .noSeries: "Audible puts these in a series your server doesn't have for them. Sync saves Audible's series and book number to your server."
-            case .series: "Your server and Audible disagree on these (before → after). Sync changes them to Audible's. Check them: Audible sometimes numbers by publication rather than reading order. Series Audible doesn't list are kept."
             }
         }
 
@@ -46,68 +49,79 @@ struct LibraryHealthView: View {
             case .narrator: b.narrators.isEmpty
             case .asin: b.asin == nil
             case .chapters: (b.chapterCount ?? 2) <= 1 && (b.durationSec ?? 0) > 2 * 3600
-            case .series, .noSeries: false // from Audible, see seriesChanges
             }
         }
     }
 
     @Environment(LibraryStore.self) private var library
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var working: Set<String> = []
     @State private var done: Set<String> = []
     @State private var chaptersFor: Book?
     @State private var confirmAll: Issue?
+    /// The Fix All that's running, and whether Stop was tapped (the book in hand is finished first).
+    @State private var fixingAll: Issue?
+    @State private var stopAll = false
+    /// Sections showing every book, not the first 50.
+    @State private var expanded: Set<Issue> = []
     /// Books whose Audible match is close but not sure: saved only when confirmed.
-    @State private var toCheck: [(book: Book, match: AudibleBook)] = []
+    @State private var checks = HealthChecks.shared
 
     /// The books with each issue: worked out when the library changes, not on
     /// every redraw (a Fix All redraws twice per book).
     @State private var found: [(Issue, [Book])] = []
-    /// Books whose series differ from Audible's (nil while checking).
-    @State private var seriesChanges: [String: SeriesSync.Change]?
+    /// How many books' series differ from Audible's (nil while checking): the sweep's badge.
+    @State private var seriesDiffer: Int?
 
     var body: some View {
         let groups = found.map { i, _ in (i, books(i)) }
         List {
             Section {
                 NavigationLink { SeriesSweepView() } label: {
-                    Label("Sweep Series with Audible", systemImage: "arrow.triangle.2.circlepath")
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sweep Series with Audible")
+                            if let n = seriesDiffer, n > 0 {
+                                Text(n == 1 ? "1 book differs" : "\(n) books differ").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
                 }
             } footer: {
                 Text("The whole library at once: every difference asked a series at a time, with a log you can undo from.")
             }
-            if seriesChanges == nil {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Comparing series with Audible…").font(.subheadline).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Color.clear)
-            }
-            if groups.allSatisfy({ $0.1.isEmpty }), toCheck.isEmpty, seriesChanges != nil {
+            if groups.allSatisfy({ $0.1.isEmpty }), checks.toCheck.isEmpty {
                 ContentUnavailableView("All in order", systemImage: "checkmark.seal",
-                                       description: Text("Every book has a cover, a description, its narrator, Audible's id and chapters."))
+                                       description: Text("Every book has a cover, a description, its narrator, an Audible match and chapters."))
                     .listRowBackground(Color.clear)
             }
-            if !toCheck.isEmpty {
+            if !checks.toCheck.isEmpty {
                 Section {
-                    ForEach(toCheck, id: \.book.id) { c in check(c.book, c.match) }
+                    ForEach(checks.toCheck, id: \.book.id) { c in check(c.book, c.match) }
                 } header: {
-                    Label("Check These · \(toCheck.count)", systemImage: "questionmark.circle")
+                    Label("Check These · \(checks.toCheck.count)", systemImage: "questionmark.circle")
                 } footer: {
-                    Text("Close to a book on Audible, but not the same title, author and length. Use saves Audible's id to your server.")
+                    Text("Close to a book on Audible, but not the same title, author and length. Use saves the match to your server.")
                 }
             }
             ForEach(groups.filter { !$0.1.isEmpty }, id: \.0) { issue, books in
                 Section {
-                    ForEach(books.prefix(50)) { b in row(b, issue) }
-                    if books.count > 50 {
-                        Text("and \(books.count - 50) more").font(.footnote).foregroundStyle(.secondary)
+                    ForEach(expanded.contains(issue) ? books : Array(books.prefix(50))) { b in row(b, issue) }
+                    if books.count > 50, !expanded.contains(issue) {
+                        Button("Show All \(books.count)") { withAnimation(.kitzi) { _ = expanded.insert(issue) } }
                     }
                 } header: {
                     HStack {
                         Label("\(issue.rawValue) · \(books.count)", systemImage: issue.icon)
                         Spacer()
-                        if issue != .chapters, books.count > 1 {
-                            Button("Fix All") { confirmAll = issue }.font(.caption.weight(.semibold)).textCase(nil)
+                        if fixingAll == issue {
+                            Button(stopAll ? "Stopping…" : "Stop", role: .destructive) { stopAll = true }
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(stopAll)
+                        } else if issue != .chapters, books.count > 1 {
+                            Button("Fix All") { confirmAll = issue }
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil)
                         }
                     }
                 } footer: {
@@ -118,35 +132,25 @@ struct LibraryHealthView: View {
         .kitziBackground(grouped: true)
         .navigationTitle("Library Health")
         .animation(.kitzi, value: done)
-        .onChange(of: library.booksVersion, initial: true) { _, _ in regroup() }
-        .onChange(of: seriesChanges) { _, _ in regroup() }
+        .onChange(of: library.booksVersion, initial: true) { _, _ in
+            found = Issue.allCases.map { i in (i, library.books.filter { i.applies($0) }) }
+        }
         .task(id: library.booksVersion) {
             let changes = await SeriesSync.check(library.books)
-            withAnimation(.kitzi) { seriesChanges = changes }
+            if !Task.isCancelled { seriesDiffer = changes.count }
         }
         .refreshable { await library.syncAll() }
         .sheet(item: $chaptersFor) { b in
             AudibleChaptersSheet(book: b, current: []) { _ in done.insert(key(b, .chapters)) }
         }
-        .confirmationDialog("Fix all of them?", isPresented: Binding(get: { confirmAll != nil }, set: { if !$0 { confirmAll = nil } }),
+        .confirmationDialog(confirmAll == .asin ? "Match all of them to Audible?" : "Fill all of them from Audible?",
+                            isPresented: Binding(get: { confirmAll != nil }, set: { if !$0 { confirmAll = nil } }),
                             titleVisibility: .visible, presenting: confirmAll) { issue in
-            Button("Fix \(books(issue).count) Books") { Task { await fixAll(issue) } }
+            Button("\(issue == .asin ? "Match" : "Fill") \(books(issue).count) Books") { Task { await fixAll(issue) } }
         } message: { issue in
             switch issue {
-            case .asin: Text("Each book is looked up on Audible. The id is saved to your server when the title, author and length match; close matches are listed to check.")
-            case .noSeries: Text("Audible's series and book numbers are added to these books on your server.")
-            case .series: Text("These books' series and numbers on your server are changed to Audible's. It can't be undone from Kitzi.")
-            default: Text("Your server fills in what each book is missing from Audible. What they already have is kept.")
-            }
-        }
-    }
-
-    private func regroup() {
-        found = Issue.allCases.map { i in
-            switch i {
-            case .noSeries: (i, library.books.filter { seriesChanges?[$0.id]?.before.isEmpty == true })
-            case .series: (i, library.books.filter { seriesChanges?[$0.id].map { !$0.before.isEmpty } == true })
-            default: (i, library.books.filter { i.applies($0) })
+            case .asin: Text("Each book is looked up on Audible. The match is saved to your server when the title, author and length agree; close matches are listed to check. You can stop it as it goes.")
+            default: Text("Your server fills in what each book is missing from Audible. What they already have is kept. You can stop it as it goes.")
             }
         }
     }
@@ -154,35 +158,36 @@ struct LibraryHealthView: View {
     /// The books with an issue, not fixed (or waiting to be checked) yet.
     private func books(_ issue: Issue) -> [Book] {
         (found.first { $0.0 == issue }?.1 ?? []).filter { b in
-            !done.contains(key(b, issue)) && !(issue == .asin && toCheck.contains { $0.book.id == b.id })
+            !done.contains(key(b, issue)) && !(issue == .asin && checks.toCheck.contains { $0.book.id == b.id })
         }
     }
 
     private func key(_ b: Book, _ i: Issue) -> String { "\(i.rawValue)|\(b.id)" }
 
+    /// One link to the book, the fix inside it (a link around the texts alone put
+    /// its chevron mid-row). From XX Large text up the fix goes under the title,
+    /// which it squeezed to a few letters a line.
     private func row(_ b: Book, _ issue: Issue) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink(value: b) {
-                HStack(spacing: 12) {
-                    CoverImage(book: b).frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        NavigationLink(value: b) {
+            HStack(spacing: 12) {
+                CoverImage(book: b).frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+                layout {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(b.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        if issue == .series || issue == .noSeries, let c = seriesChanges?[b.id] {
-                            Text(c.summary).font(.caption).foregroundStyle(Color.accentColor).lineLimit(2)
-                        } else if let a = b.author {
-                            Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
+                        if let a = b.author { Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if working.contains(key(b, issue)) {
+                        ProgressView().transition(.opacity)
+                    } else {
+                        Button(issue.fix) { Task { await fix(b, issue) } }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.glass).controlSize(.small)
+                            .fixedSize()
                     }
                 }
-            }
-            Spacer(minLength: 6)
-            if working.contains(key(b, issue)) {
-                ProgressView().transition(.opacity)
-            } else {
-                Button(issue.fix) { Task { await fix(b, issue) } }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.glass)
             }
         }
     }
@@ -195,7 +200,11 @@ struct LibraryHealthView: View {
                 side("Audible", [a.title, a.subtitle].compactMap { $0 }.joined(separator: ": "), a.author, a.minutes.map { Double($0) * 60 })
             }
             HStack {
-                Button("Not It") { withAnimation(.kitzi) { toCheck.removeAll { $0.book.id == b.id } } }
+                Button("Not It") {
+                    // Not offered again (Match skips rejected pairs).
+                    AudibleRating.shared.reject(b.id, asin: a.asin)
+                    withAnimation(.kitzi) { checks.toCheck.removeAll { $0.book.id == b.id } }
+                }
                     .buttonStyle(.glass)
                 Spacer()
                 if working.contains(key(b, .asin)) {
@@ -208,7 +217,7 @@ struct LibraryHealthView: View {
                             working.remove(key(b, .asin))
                             if let why { Haptics.failure(); Toast.show(why); return }
                             Haptics.success()
-                            withAnimation(.kitzi) { toCheck.removeAll { $0.book.id == b.id } }
+                            withAnimation(.kitzi) { checks.toCheck.removeAll { $0.book.id == b.id } }
                             done.insert(key(b, .asin))
                         }
                     }
@@ -229,9 +238,9 @@ struct LibraryHealthView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Saves Audible's id to the book, logged. Nil, or why it couldn't.
+    /// Saves the Audible match to the book, logged. Nil, or why it couldn't.
     private func save(_ b: Book, _ a: AudibleBook, run: UUID?) async -> String? {
-        let why = await API.shared.saveAsinIfMissing(b.id, a.asin) ? nil : "Couldn't save Audible's id for \(b.title)."
+        let why = await API.shared.saveAsinIfMissing(b.id, a.asin) ? nil : "Couldn't save the Audible match for \(b.title)."
         SeriesSweep.shared.logMatch(b, asin: a.asin, match: a.title, error: why, run: run)
         return why
     }
@@ -245,15 +254,16 @@ struct LibraryHealthView: View {
         defer { working.remove(k) }
         var why: String?
         switch issue {
-        case .series, .noSeries:
-            why = await SeriesSync.apply(b)
         case .asin:
             do {
                 if let m = try await AudibleRating.shared.titleMatch(b), let a = AudibleBook(m.product) {
-                    if m.strict {
+                    if AudibleRating.shared.isRejected(b.id, a.asin) {
+                        // Undone before: not saved again.
+                        why = "You turned down Audible's match for \(b.title)."
+                    } else if m.strict {
                         why = await save(b, a, run: run)
                     } else {
-                        withAnimation(.kitzi) { toCheck.append((b, a)) }
+                        withAnimation(.kitzi) { checks.toCheck.append((b, a)) }
                     }
                 } else {
                     why = "Audible doesn't have \(b.title)."
@@ -275,19 +285,25 @@ struct LibraryHealthView: View {
 
     private func fixAll(_ issue: Issue) async {
         let books = books(issue)
-        let checking = toCheck.count
+        let checking = checks.toCheck.count
         let run = UUID()
-        var failed = 0
-        for b in books { if await fix(b, issue, quiet: true, run: run) != nil { failed += 1 } }
-        Haptics.success()
-        let check = toCheck.count - checking
-        if check > 0 {
-            Toast.show("Matched \(books.count - failed - check) · \(check) to check · \(failed) not matched")
-        } else {
-            Toast.show(failed == 0 ? "Fixed \(books.count) books" : "Fixed \(books.count - failed) of \(books.count)")
+        var tried = 0, failed = 0
+        fixingAll = issue
+        stopAll = false
+        for b in books where !stopAll {
+            tried += 1
+            if await fix(b, issue, quiet: true, run: run) != nil { failed += 1 }
         }
-        // The server's changes, into the library.
+        fixingAll = nil
+        Haptics.success()
+        let check = checks.toCheck.count - checking
+        Toast.show(["\(issue == .asin ? "Matched" : "Filled") \(tried - failed - check) of \(books.count)",
+                    check > 0 ? "\(check) to check" : nil,
+                    failed > 0 ? "\(failed) \(issue == .asin ? "not matched" : "failed")" : nil,
+                    tried < books.count ? "stopped" : nil].compactMap { $0 }.joined(separator: " · "))
+        // The server's changes, into the library. When that sync fails the library
+        // still has the books as they were: the fixed ones stay off the lists.
         await library.syncAll()
-        done = []
+        if library.lastSyncReachedServer { done = [] }
     }
 }

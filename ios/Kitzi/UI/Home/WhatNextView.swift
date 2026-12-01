@@ -45,7 +45,7 @@ struct WhatNextView: View {
             }
             if let done {
                 Section("Because You Finished \(done.title)") {
-                    // The next of its series: your copy, or Audible's with Send to Shelfarr.
+                    // The next of its series: your copy, or Audible's with Request on Shelfarr.
                     NextInSeriesCard(book: done)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: -12, trailing: 0))
                         .listRowBackground(Color.clear)
@@ -69,7 +69,7 @@ struct WhatNextView: View {
             if !waiting.isEmpty { Section("Waiting the Longest") { rows(waiting, nil, key: "waiting") } }
             if startable.isEmpty && nextInSeries.isEmpty && done == nil {
                 ContentUnavailableView("Nothing waiting", systemImage: "checkmark.seal",
-                                       description: Text("Every book here is started or finished. Find Book has more."))
+                                       description: Text("Every book here is started or finished. Browse Audible has more."))
                     .listRowBackground(Color.clear)
             }
         }
