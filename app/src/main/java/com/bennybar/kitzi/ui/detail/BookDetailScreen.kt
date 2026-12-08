@@ -727,23 +727,29 @@ private fun DetailRow(
     label: String,
     value: String,
 ) {
+    // At large text sizes the label goes above the value: its fixed column cut
+    // "Publisher" short there.
+    val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 14.dp).width(84.dp),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f).padding(start = 8.dp),
-        )
+        val labelText = @Composable { m: Modifier ->
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = m)
+        }
+        val valueText = @Composable { m: Modifier ->
+            Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = m)
+        }
+        if (stacked) {
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                labelText(Modifier)
+                valueText(Modifier)
+            }
+        } else {
+            labelText(Modifier.padding(start = 14.dp).width(84.dp))
+            valueText(Modifier.weight(1f).padding(start = 8.dp))
+        }
     }
 }
 

@@ -691,7 +691,11 @@ private fun App() {
 
                             Overlay.Series -> SeriesScreen(onOpenBook = openBook, onBack = popOverlay)
 
-                            Overlay.Stats -> StatsScreen(onBack = popOverlay, onOpenYearInReview = { pushOverlay(Overlay.YearInReview) })
+                            Overlay.Stats -> StatsScreen(
+                                onBack = popOverlay,
+                                onOpenYearInReview = { pushOverlay(Overlay.YearInReview) },
+                                onOpenLibraryHealth = { pushOverlay(Overlay.LibraryHealth) },
+                            )
 
                             Overlay.Profile -> com.bennybar.kitzi.ui.profile.ProfileScreen(
                                 onBack = popOverlay,

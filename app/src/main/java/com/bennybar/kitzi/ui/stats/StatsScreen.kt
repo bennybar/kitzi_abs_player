@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,7 +39,7 @@ import com.bennybar.kitzi.ui.common.ScreenHeader
 import kotlin.math.roundToInt
 
 @Composable
-fun StatsScreen(onBack: () -> Unit = {}, onOpenYearInReview: () -> Unit = {}) {
+fun StatsScreen(onBack: () -> Unit = {}, onOpenYearInReview: () -> Unit = {}, onOpenLibraryHealth: () -> Unit = {}) {
     var stats by remember { mutableStateOf<ListeningStats?>(null) }
     var detailed by remember { mutableStateOf<com.bennybar.kitzi.data.DetailedStats?>(null) }
     var loaded by remember { mutableStateOf(false) }
@@ -93,6 +94,23 @@ fun StatsScreen(onBack: () -> Unit = {}, onOpenYearInReview: () -> Unit = {}) {
                 androidx.compose.material3.Icon(Icons.Default.AutoAwesome, null)
                 Text(
                     "${java.time.LocalDate.now().year} in Review",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 12.dp),
+                )
+            }
+        }
+
+        androidx.compose.material3.Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(20.dp),
+            onClick = onOpenLibraryHealth,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Icon(Icons.Default.HealthAndSafety, null)
+                Text(
+                    "Library Health",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 12.dp),
