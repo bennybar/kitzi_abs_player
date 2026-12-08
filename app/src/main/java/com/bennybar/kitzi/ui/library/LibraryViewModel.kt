@@ -39,6 +39,8 @@ data class LibrarySummary(
     val leftInProgressSec: Double = 0.0,
     /** Books added in the last 7 days (counted from the Recently added shelf). */
     val addedThisWeek: Int = 0,
+    /** Books not started yet (the What Next? card). */
+    val notStarted: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -177,6 +179,7 @@ class LibraryViewModel : ViewModel() {
             bestStreakDays = longestStreak(perDay),
             leftInProgressSec = leftContent / speed,
             addedThisWeek = recentlyAdded.value.count { (it.addedAt ?: 0L) >= weekAgoMs },
+            notStarted = books.countBooks(LibraryFilter.NOT_STARTED, null),
         )
     }
 

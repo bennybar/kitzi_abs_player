@@ -175,7 +175,8 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
                 TextButton(onClick = {
                     confirmFinished = false
                     scope.launch {
-                        val before = progress
+                        // (The playing book's place is the player's, not its last report.)
+                        val before = Services.books.progressNow(itemId)
                         val ok = if (isFinished) Services.books.markUnfinished(itemId)
                                  else Services.books.markFinished(itemId)
                         if (!ok) finishedFailed = true

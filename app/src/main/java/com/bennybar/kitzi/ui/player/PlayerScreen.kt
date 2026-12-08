@@ -575,7 +575,8 @@ fun PlayerScreen(contentPadding: androidx.compose.foundation.layout.PaddingValue
                     confirmFinished = false
                     scope.launch {
                         val itemId = np.itemId
-                        val before = Services.books.progressFor(itemId)
+                        // Undo goes back to where it is now, not to the last report.
+                        val before = Services.books.progressNow(itemId)
                         if (Services.books.markFinished(itemId)) {
                             com.bennybar.kitzi.ui.common.Snackbars.show("Marked as finished", "Undo") {
                                 scope.launch {

@@ -386,12 +386,12 @@ fun LibraryScreen(
                         if (com.bennybar.kitzi.ui.UiPrefsState.becauseFinished.value) {
                             com.bennybar.kitzi.ui.audible.BecauseYouFinishedRow(progressById)
                         }
+                        WhatNextCard(summary.notStarted, onOpenWhatNext)
                         SectionHeader(Icons.Default.GridView, "Browse", Modifier.padding(horizontal = 16.dp))
                         Row(
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            BrowseTile(Icons.Default.AutoAwesome, "What Next?", Modifier.weight(1f), onOpenWhatNext)
                             if (com.bennybar.kitzi.data.Services.prefs.getBoolean(com.bennybar.kitzi.data.Radar.KEY_ON, false)) {
                                 val finds by com.bennybar.kitzi.data.Radar.finds.collectAsStateWithLifecycle()
                                 BrowseTile(Icons.Default.NewReleases, "New Releases", Modifier.weight(1f), onOpenReleases, finds.size.takeIf { it > 0 })
@@ -735,6 +735,31 @@ private fun SummaryBlock(
 }
 
 /** A Browse entry on Home: an icon and a title (and how many, if given). */
+/** "What Next?" on its own, above Browse: picks from the books not started. */
+@Composable
+private fun WhatNextCard(notStarted: Int, onClick: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        onClick = onClick,
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text("What Next?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (notStarted == 0) "Picks from your library"
+                    else "$notStarted ${if (notStarted == 1) "book" else "books"} you haven't started",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 @Composable
 private fun BrowseTile(
     icon: androidx.compose.ui.graphics.vector.ImageVector,

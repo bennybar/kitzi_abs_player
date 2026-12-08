@@ -871,6 +871,14 @@ private fun App() {
                     }
                 }
             }
+            // "Finished … · What next?" when the app is on screen: a book usually ends
+            // with the phone locked, and the snackbar timed out unseen.
+            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(lifecycle) {
+                kotlinx.coroutines.flow.combine(lifecycle.currentStateFlow, Services.playback.finishedOffer) { state, offer ->
+                    offer != null && state.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                }.collect { if (it) Services.showFinishedOffer() }
+            }
             androidx.compose.material3.SnackbarHost(
                 snackbarHost,
                 Modifier

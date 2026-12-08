@@ -76,6 +76,16 @@ class DownloadPaths(
          * stopped downloaded books playing in 2.0.336. Shared by playback and
          * download adoption so the two can't drift apart again.
          */
+        /**
+         * Book folders in [libraryDir] that no download lists ([listed]) and that hold
+         * no audio to adopt: a failed or cancelled download's .part files, a lone
+         * cover. Nothing shows them, and they took space for good.
+         */
+        fun orphanDirs(libraryDir: File, listed: Set<String>): List<File> =
+            libraryDir.listFiles().orEmpty().filter { dir ->
+                dir.isDirectory && dir.name !in listed && dir.listFiles().orEmpty().none(::isAudioFile)
+            }
+
         fun isAudioFile(f: java.io.File): Boolean =
             f.isFile && f.length() > 0 &&
                 !f.name.endsWith(".part") &&

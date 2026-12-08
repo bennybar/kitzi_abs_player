@@ -224,6 +224,9 @@ class PlaybackService : MediaLibraryService() {
         // just-auto-loaded or errored book reloads fresh instead of no-op playing.
         override fun play() = controller.resume()
 
+        // A pause while a book loads also means that book loads paused.
+        override fun pause() = controller.pause()
+
         // The controller owns the playlist. An empty list from any session path would
         // end the loaded book (see onSetMediaItems), so it's ignored outright.
         override fun setMediaItems(mediaItems: MutableList<MediaItem>) {

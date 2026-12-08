@@ -131,6 +131,11 @@ class PlaybackController(
     private val loadMutex = kotlinx.coroutines.sync.Mutex()
     private var loadGeneration = 0
 
+    /** A book is loading, and whether that load ends playing: Play and Pause pressed
+     *  meanwhile change it (resuming the previous book used to cancel the load). */
+    private var loading = false
+    private var playAfterLoad = false
+
     // Serialises progress reports and session close so they can't reorder or
     // overtake one another — a "close" must not land before the final "sync", and
     // two syncs must reach the server in the order they were taken.
@@ -160,6 +165,27 @@ class PlaybackController(
 
     /** Fired when playback pauses; used to honour "pause cancels sleep timer". */
     var onPaused: (() -> Unit)? = null
+
+    /** Fired on a seek, a skip or a speed change: the sleep timer counts again from there. */
+    var onMoved: (() -> Unit)? = null
+
+    /**
+     * "Finished X · What next?" waiting to be shown (the title): a book usually ends
+     * with the phone locked, so it's offered when the app is next on screen. Kept on
+     * disk until then; playing a book drops it.
+     */
+    private val _finishedOffer = MutableStateFlow(prefs.getString(KEY_FINISHED_OFFER))
+    val finishedOffer: StateFlow<String?> = _finishedOffer.asStateFlow()
+
+    fun offerFinished(title: String) {
+        prefs.putString(KEY_FINISHED_OFFER, title)
+        _finishedOffer.value = title
+    }
+
+    fun clearFinishedOffer() {
+        prefs.remove(KEY_FINISHED_OFFER)
+        _finishedOffer.value = null
+    }
 
     /**
      * Answers "is this book FULLY downloaded?" — wired in by Services (the
@@ -253,6 +279,7 @@ class PlaybackController(
         player.seekTo(tp.trackIndex, (tp.offsetSec * 1000).toLong())
         seekGeneration++
         positionDirty = true
+        onMoved?.invoke()
         if (reportNow) {
             // Debounced: five quick +30 s taps (or a scrub) sent five requests.
             seekSyncJob?.cancel()
@@ -303,7 +330,7 @@ class PlaybackController(
         // next start, and falling back to the next file jumped mid-chapter in a
         // multi-file book.
         if (next != null) seekGlobal(next)
-        else if (np?.chapters.isNullOrEmpty() && player.hasNextMediaItem()) { player.seekToNextMediaItem(); seekGeneration++; positionDirty = true }
+        else if (np?.chapters.isNullOrEmpty() && player.hasNextMediaItem()) { player.seekToNextMediaItem(); seekGeneration++; positionDirty = true; onMoved?.invoke() }
     }
 
     fun previousChapter() {
@@ -317,7 +344,7 @@ class PlaybackController(
         // skip there jumped mid-chapter in a multi-file book).
         if (prev != null) seekGlobal(prev)
         else if (!np?.chapters.isNullOrEmpty()) seekGlobal(0.0)
-        else if (player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem(); seekGeneration++; positionDirty = true }
+        else if (player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem(); seekGeneration++; positionDirty = true; onMoved?.invoke() }
     }
 
     fun setSpeed(speed: Double) {
@@ -386,7 +413,13 @@ class PlaybackController(
      */
     fun playPause() {
         if (!::player.isInitialized) return
-        if (player.isPlaying) player.pause() else resume()
+        if (player.isPlaying) pause() else resume()
+    }
+
+    /** Pause; pressed while a book loads, that book loads paused. */
+    fun pause() {
+        if (loading) playAfterLoad = false
+        if (::player.isInitialized) player.pause()
     }
 
     /**
@@ -398,6 +431,8 @@ class PlaybackController(
      * all recover too.
      */
     fun resume() {
+        // A book is loading: it plays when it's ready (starting the last one would cancel it).
+        if (loading) { playAfterLoad = true; return }
         if (!::player.isInitialized) return
         val np = _nowPlaying.value ?: return
         val itemId = np.itemId
@@ -493,6 +528,8 @@ class PlaybackController(
         if (!playerReady.isCompleted) requestPlayer?.invoke()
         playerReady.await()
         val myGen = ++loadGeneration
+        loading = true
+        playAfterLoad = startPlaying
         // Signal "preparing" for a real play: opening the session and the
         // sync-before-play can take seconds on a slow network, and without this the
         // UI shows a paused book with nothing happening and reads as stuck. Guarded
@@ -547,13 +584,13 @@ class PlaybackController(
                 withContext(Dispatchers.IO) { syncMutex.withLock { runCatching { api.closeSession(id) } } }
             }
             sessionId = staged.sessionId
-            loadAndStart(staged.nowPlaying, startPlaying)
+            loadAndStart(staged.nowPlaying)
             return true
         }
         } finally {
             // Only the latest load clears the flag — a superseded one returning here
             // must not turn off a spinner the newer load still owns.
-            if (myGen == loadGeneration) _preparing.value = false
+            if (myGen == loadGeneration) { _preparing.value = false; loading = false }
         }
     }
 
@@ -611,7 +648,7 @@ class PlaybackController(
     /** A book resolved and ready to commit, with the session it owns (null if local). */
     private data class Staged(val nowPlaying: NowPlaying, val sessionId: String?)
 
-    private suspend fun loadAndStart(np: NowPlaying, startPlaying: Boolean) {
+    private suspend fun loadAndStart(np: NowPlaying) {
         val itemId = np.itemId
         _nowPlaying.value = np
         // Remembered so the player can offer "Resume last book" on a cold start.
@@ -623,7 +660,11 @@ class PlaybackController(
         // "Sync progress before play": pull the latest server progress first so
         // resuming picks up where another device left off. Streamed books only —
         // a downloaded book must start instantly and never wait on the network.
-        if (!np.isLocal && startPlaying) maybeSyncBeforePlay(itemId)
+        if (!np.isLocal && playAfterLoad) maybeSyncBeforePlay(itemId)
+        // Play or Pause pressed while it loaded counts from here.
+        val startPlaying = playAfterLoad
+        // Listening again: "Finished … · What next?" is no longer the question.
+        if (startPlaying) clearFinishedOffer()
         // A finished book is saved at (or a hair before) its end. Resuming there ended
         // it again at once and re-ran the finish handlers — advancing the queue and,
         // with auto-delete on, deleting the download the user had just tapped to
@@ -924,12 +965,13 @@ class PlaybackController(
      * Pushes positions saved while the server couldn't be reached (offline listening,
      * a failed report) — they used to reach the server only the next time that book
      * was played online. A server position newer than the local one wins: something
-     * was listened elsewhere since, and must not be overwritten. Skips the book
-     * that's playing (its own reports carry it) — not one that's loaded but paused,
-     * which sends nothing more until it plays. Safe to call any time.
+     * was listened elsewhere since, and must not be overwritten — and a loaded,
+     * paused book then moves there, or its next play would send the old place over
+     * it. Skips the book that's playing (its own reports carry it), and a loaded one
+     * with a seek not yet saved. Safe to call any time.
      */
     suspend fun flushPendingProgress() = withContext(Dispatchers.IO) {
-        val loaded = _nowPlaying.value?.itemId?.takeIf { _isPlaying.value }
+        val loaded = _nowPlaying.value?.itemId?.takeIf { _isPlaying.value || positionDirty }
         val pending = prefs.keysWithPrefix(PENDING_PREFIX)
             .filter { prefs.getBoolean(it, false) }
             .map { it.removePrefix(PENDING_PREFIX) }
@@ -940,6 +982,7 @@ class PlaybackController(
             val server = runCatching { books.syncProgressFor(itemId) }.getOrElse { return@withContext } // offline: later
             if (server != null && server.lastUpdate > ts) {
                 prefs.putBoolean(pendingKey(itemId), false) // newer elsewhere; keep theirs
+                withContext(Dispatchers.Main) { continueFromServer(itemId, ts, server) }
                 continue
             }
             val total = server?.durationSec?.takeIf { it > 0 } ?: books.getBook(itemId)?.durationMs?.let { it / 1000.0 }
@@ -950,6 +993,17 @@ class PlaybackController(
                 books.recordLocalProgress(itemId, sec, total, finished, System.currentTimeMillis())
             } else return@withContext
         }
+    }
+
+    /** The loaded (paused) book goes to the server's newer place, as a resume would. */
+    private fun continueFromServer(itemId: String, localSavedAt: Long, server: com.bennybar.kitzi.data.db.MediaProgressEntity) {
+        if (!::player.isInitialized || _nowPlaying.value?.itemId != itemId || player.isPlaying || positionDirty || detachedAtSec != null) return
+        val target = PlaybackMath.continueFrom(localSavedAt, server.lastUpdate, server.currentTimeSec, server.isFinished, globalPositionSec())
+            ?: return
+        seekGlobal(target, reportNow = false)
+        // The server's own place: nothing to send.
+        positionDirty = false
+        com.bennybar.kitzi.ui.common.Snackbars.show("Continued from ${com.bennybar.kitzi.ui.player.formatClock(target.toLong())} — listened elsewhere")
     }
 
     private data class SyncPayload(
@@ -1172,6 +1226,9 @@ class PlaybackController(
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) = applyVoiceBoost()
 
+        // A speed change (here or from the media session) moves when a chapter ends.
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) { onMoved?.invoke() }
+
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             val status = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
             com.bennybar.kitzi.data.Analytics.playbackError(error.errorCodeName, status)
@@ -1231,6 +1288,7 @@ class PlaybackController(
         private const val KEY_SMART_REWIND = "smart_rewind_enabled"
         private const val KEY_SPEED = "playback_speed"
         const val KEY_LAST_ITEM = "playback_last_item_id"
+        private const val KEY_FINISHED_OFFER = "finished_offer"
 
         /** Playback-speed range the slider scrubs over, in 0.05 steps. */
         const val MIN_SPEED = 0.5
