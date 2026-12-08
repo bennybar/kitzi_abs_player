@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,8 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * The shared visual language of the Flutter app, restated in Compose: a screen
@@ -161,7 +166,10 @@ fun SegmentedPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Row(
+    val style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(
         modifier
             .clip(RoundedCornerShape(28.dp))
             .background(
@@ -169,17 +177,28 @@ fun SegmentedPill(
                 else MaterialTheme.colorScheme.surfaceContainer
             )
             .clickable(onClick = onClick)
-            .padding(vertical = 16.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 16.dp, horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 10.dp),
-        )
+        // A narrow phone (or large text) leaves too little room for both: the
+        // label, whole and on one line, matters more than the icon ("Audiobo/oks"
+        // before). Without the icon it still may not fit: then it shrinks a little
+        // (not below 12 sp; past that it ends in "…").
+        val labelWidth = with(density) { measurer.measure(label, style).size.width.toDp() }
+        val showIcon = labelWidth + 30.dp <= maxWidth
+        val fit = if (showIcon || labelWidth <= maxWidth) 1f else maxWidth / labelWidth
+        val fontSize = (style.fontSize.value * fit).coerceAtLeast(12f).sp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showIcon) Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Text(
+                label,
+                style = style.copy(fontSize = fontSize),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (showIcon) Modifier.padding(start = 10.dp) else Modifier,
+            )
+        }
     }
 }
 
