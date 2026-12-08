@@ -368,8 +368,10 @@ object Analytics {
             "tz" to (tz.getOffset(nowMs) / 60_000).toString(),
             "sdk_name" to sdkName,
             "sdk_version" to sdkVersion,
-            // Empty, so Countly neither looks up the IP nor stores a city.
-            "location" to "",
+            // Countly geolocates this instead of the connection's IP, finds
+            // nothing, and keeps country_code. (An empty `location` would
+            // mark the country Unknown too.)
+            "ip_address" to "0.0.0.0",
         )
         if (country.isNotBlank()) base["country_code"] = country
         return JsonObject((base + params).mapValues { JsonPrimitive(it.value) })

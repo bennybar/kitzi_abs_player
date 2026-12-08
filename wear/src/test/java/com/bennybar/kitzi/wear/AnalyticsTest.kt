@@ -41,7 +41,8 @@ class AnalyticsTest {
         assertEquals("kitzi-wear", v("sdk_name"))
         assertEquals("2.0.402", v("sdk_version"))
         assertEquals("IL", v("country_code"))
-        assertEquals("", v("location"))
+        assertEquals("0.0.0.0", v("ip_address"))
+        assertFalse(p.containsKey("location"))
         assertEquals("1", v("begin_session"))
         // No region: no country_code at all.
         assertNull(Analytics.requestParams("k", "d", "s", "v", "", 0, tz, emptyMap())["country_code"])
