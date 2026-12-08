@@ -7,7 +7,12 @@ import com.bennybar.kitzi.data.model.int
 import com.bennybar.kitzi.data.model.num
 import com.bennybar.kitzi.data.model.obj
 import com.bennybar.kitzi.data.model.str
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -49,11 +54,15 @@ data class AudibleBook(
     /** The genres with their Audible ids. */
     val genreRefs: List<AudibleGenre>,
     val summary: String?,
+    /** Audible's listening sample (on a book's page only: the list groups don't ask for it). */
+    val sampleUrl: String? = null,
 ) {
     @androidx.compose.runtime.Immutable
     data class SeriesRef(val asin: String, val title: String, val sequence: String?)
 
     val author: String? get() = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    /** An audiobook (not a podcast, or a series' own entry). */
+    val isBook: Boolean get() = kind == null || kind == "Audiobook"
     val year: String? get() = releaseDate?.take(4)
     val releaseDay: LocalDate? get() = releaseDate?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
 
@@ -100,6 +109,7 @@ data class AudibleBook(
                 seriesRefs = seriesRefs,
                 genreRefs = genres,
                 summary = (p["publisher_summary"].str() ?: p["merchandising_summary"].str())?.let(::stripHtml),
+                sampleUrl = p["sample_url"].str(),
             )
         }
 
@@ -148,10 +158,34 @@ fun stripHtml(s: String): String =
  */
 object AudibleCatalog {
     /** Everything a book's page shows. */
-    private const val GROUPS = "rating,product_desc,product_attrs,contributors,media,series,category_ladders,product_extended_attrs"
+    private const val GROUPS = "rating,product_desc,product_attrs,contributors,media,series,category_ladders,product_extended_attrs,sample"
     /** What a list row shows (about half the download): the page loads the rest. */
     private const val LIST_GROUPS = "rating,product_attrs,contributors,media,series"
-    private const val BASE = "https://api.audible.com/1.0/catalog"
+
+    /** An Audible store (the "audible_store" setting) and its domain. */
+    data class Store(val id: String, val name: String, val domain: String)
+
+    const val KEY_STORE = "audible_store"
+    val stores = listOf(
+        Store("us", "United States", "com"), Store("uk", "United Kingdom", "co.uk"), Store("ca", "Canada", "ca"),
+        Store("au", "Australia", "com.au"), Store("de", "Germany", "de"), Store("fr", "France", "fr"), Store("it", "Italy", "it"),
+        Store("es", "Spain", "es"), Store("in", "India", "in"), Store("jp", "Japan", "co.jp"),
+    )
+
+    fun domain(store: String): String = stores.firstOrNull { it.id == store }?.domain ?: "com"
+    fun base(store: String): String = "https://api.audible.${domain(store)}/1.0/catalog"
+
+    /** The store chosen in Settings. */
+    val store: String get() = runCatching { Services.prefs.getString(KEY_STORE) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "us"
+    /** The catalog of the store chosen in Settings. */
+    val base: String get() = base(store)
+
+    /** Chooses the store everything Audible comes from; another store's saved answers and matches go. */
+    fun setStore(id: String) {
+        if (id == store) return
+        Services.prefs.putString(KEY_STORE, id)
+        clearCaches()
+    }
 
     enum class SearchSort(val key: String, val label: String) {
         RELEVANCE("Relevance", "Best match"),
@@ -166,11 +200,26 @@ object AudibleCatalog {
 
     private val client by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build() }
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val memory = HashMap<String, Pair<Long, JsonObject>>()
+    /** Answers kept in memory (the 200 most recently used). */
+    private val memory = object : LinkedHashMap<String, Pair<Long, JsonObject>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, JsonObject>>?) = size > 200
+    }
+    /** Screens asking for the same thing at once share one request. */
+    private val inflight = HashMap<String, Deferred<Pair<Int, String?>>>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var cacheDir: File? = null
 
     fun init(context: Context) {
         cacheDir = File(context.cacheDir, "audible").apply { mkdirs() }
+        // Saved answers older than two weeks go (at most once a day).
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val prefs = Services.prefs
+            if (now - prefs.getDouble("audible_pruned_at", 0.0).toLong() > 86400_000L) {
+                prefs.putDouble("audible_pruned_at", now.toDouble())
+                prune(14 * 86400_000L)
+            }
+        }
     }
 
     /** Recently looked-at books, so a page opens with what the list already had. */
@@ -185,7 +234,7 @@ object AudibleCatalog {
         root?.get(key).arr().orEmpty().mapNotNull { it.obj()?.let(AudibleBook::from) }.also(::remember)
 
     private fun url(path: String, vararg params: Pair<String, String?>): String {
-        val b = "$BASE$path".toHttpUrl().newBuilder()
+        val b = "$base$path".toHttpUrl().newBuilder()
         params.forEach { (k, v) -> if (v != null) b.addQueryParameter(k, v) }
         return b.build().toString()
     }
@@ -340,9 +389,10 @@ object AudibleCatalog {
             books(get(url("/products", "asins" to chunk.joinToString(","), "image_sizes" to "252,500", "response_groups" to LIST_GROUPS), ttlSec = 86400))
         }
         val lang = language?.lowercase()
+        // Editions of the same number: unabridged, then the most-rated, first.
         return found
-            .filter { lang == null || it.language == null || it.language.lowercase() == lang }
-            .sortedWith(compareBy<AudibleBook> { sequence(it, series.asin) }.thenByDescending { it.ratingCount })
+            .filter { (lang == null || it.language == null || it.language.lowercase() == lang) && it.isBook }
+            .sortedWith(compareBy<AudibleBook> { sequence(it, series.asin) }.thenBy { it.format == "Abridged" }.thenByDescending { it.ratingCount })
     }
 
     /**
@@ -477,8 +527,11 @@ object AudibleCatalog {
     /** A series number as written: "1", "1.5". */
     fun label(n: Double): String = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
 
-    /** Null when Audible answered 404; throws when it couldn't be reached. */
-    private suspend fun get(url: String, ttlSec: Long = 0): JsonObject? = withContext(Dispatchers.IO) {
+    /**
+     * Null when Audible answered 404; throws when it couldn't be reached. Kept for
+     * [ttlSec]; offline (or Audible failing), an expired copy rather than nothing.
+     */
+    internal suspend fun get(url: String, ttlSec: Long = 0): JsonObject? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val file = cacheDir?.let { File(it, sha256(url)) }
         if (ttlSec > 0) {
@@ -490,17 +543,63 @@ object AudibleCatalog {
                 }
             }
         }
-        val req = Request.Builder().url(url).header("User-Agent", "Kitzi/1.0").build()
-        client.newCall(req).execute().use { resp ->
-            if (resp.code == 404) return@withContext null
-            if (!resp.isSuccessful) throw java.io.IOException("Audible answered ${resp.code}")
-            val body = resp.body?.string() ?: throw java.io.IOException("empty answer")
-            val root = json.parseToJsonElement(body) as? JsonObject ?: throw java.io.IOException("not JSON")
+        val job = synchronized(inflight) { inflight[url] ?: scope.async { fetch(url) }.also { inflight[url] = it } }
+        try {
+            val (code, body) = job.await()
+            if (code == 404) return@withContext null
+            if (code != 200 || body == null) throw java.io.IOException("Audible answered $code")
+            val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: throw java.io.IOException("not JSON")
             if (ttlSec > 0) {
                 synchronized(memory) { memory[url] = now to root }
                 runCatching { file?.writeText(body) }
             }
             root
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (ttlSec > 0) {
+                file?.takeIf { it.isFile }?.let { f -> runCatching { json.parseToJsonElement(f.readText()) as? JsonObject }.getOrNull() }
+                    ?.let { return@withContext it }
+            }
+            throw e
+        } finally {
+            synchronized(inflight) { if (inflight[url] === job) inflight.remove(url) }
+        }
+    }
+
+    /** Audible asked to slow down (429, or 503): nothing is asked until then. */
+    @Volatile private var pausedUntil = 0L
+    val busy: Boolean get() = System.currentTimeMillis() < pausedUntil
+
+    /**
+     * Audible's status code and answer. Throws when it can't be reached, or asks to
+     * slow down (then nothing more is asked for 10 minutes).
+     */
+    internal fun fetch(url: String): Pair<Int, String?> {
+        if (busy) throw java.io.IOException("Audible asked to slow down")
+        val req = Request.Builder().url(url).header("User-Agent", "Kitzi/1.0").build()
+        return client.newCall(req).execute().use { resp ->
+            if (resp.code == 429 || resp.code == 503) {
+                pausedUntil = System.currentTimeMillis() + 600_000
+                throw java.io.IOException("Audible asked to slow down")
+            }
+            resp.code to resp.body?.string()
+        }
+    }
+
+    /** Removes saved answers older than [ageMs] (0: all). */
+    fun prune(ageMs: Long, now: Long = System.currentTimeMillis()) {
+        cacheDir?.listFiles()?.forEach { f -> if (now - f.lastModified() >= ageMs) f.delete() }
+    }
+
+    /** Everything kept from Audible (the store changed: another store's answers and matches). */
+    fun clearCaches() {
+        synchronized(memory) { memory.clear() }
+        synchronized(known) { known.clear() }
+        genreCache.clear()
+        scope.launch {
+            prune(0)
+            AudibleRatingService.clear()
         }
     }
 

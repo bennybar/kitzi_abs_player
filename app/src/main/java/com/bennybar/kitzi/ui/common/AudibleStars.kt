@@ -75,8 +75,9 @@ fun AudibleStars(
     // browser — toggleable in Settings, on by default.
     val context = LocalContext.current
     val linkMod = if (com.bennybar.kitzi.ui.UiPrefsState.audibleLink.value) {
-        val url = asin?.let { "https://www.audible.com/pd/$it" }
-            ?: ("https://www.audible.com/search?keywords=" +
+        val site = "https://www.audible.${com.bennybar.kitzi.data.audible.AudibleCatalog.domain(com.bennybar.kitzi.data.audible.AudibleCatalog.store)}"
+        val url = asin?.let { "$site/pd/$it" }
+            ?: ("$site/search?keywords=" +
                 Uri.encode(listOfNotNull(title, author).joinToString(" ")))
         Modifier
             .clip(RoundedCornerShape(8.dp))

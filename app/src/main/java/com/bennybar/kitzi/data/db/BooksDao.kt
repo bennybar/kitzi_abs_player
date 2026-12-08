@@ -266,6 +266,10 @@ interface AudibleDao {
 
     @Upsert
     suspend fun upsert(rows: List<AudibleEntity>)
+
+    /** Every match forgotten (another Audible store's). */
+    @Query("DELETE FROM audible")
+    suspend fun clear()
 }
 
 data class AuthorCount(val name: String, val bookCount: Int)

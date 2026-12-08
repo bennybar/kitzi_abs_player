@@ -1,5 +1,6 @@
 package com.bennybar.kitzi.data.audible
 
+import com.bennybar.kitzi.data.BackgroundWork
 import com.bennybar.kitzi.data.Services
 import com.bennybar.kitzi.data.audible.SeriesSync.Entry
 import com.bennybar.kitzi.data.model.Book
@@ -28,10 +29,13 @@ import java.util.UUID
  * one book at a time. Every write goes into a log, with Undo.
  */
 object SeriesSweep {
-    /** A book Audible disagrees with, and the answer (null: not answered yet). */
-    data class Item(val book: Book, val change: SeriesSync.Change, val accept: Boolean? = null)
+    /**
+     * A book Audible disagrees with, and the answer (null: not answered yet).
+     * [unsure]: matched to Audible by a title search that wasn't sure (it may be another book).
+     */
+    data class Item(val book: Book, val change: SeriesSync.Change, val accept: Boolean? = null, val unsure: Boolean = false)
 
-    enum class Kind(val title: String) { RENAME("Renamed"), NUMBERS("Book Numbers"), ADD("New Series") }
+    enum class Kind(val title: String) { RENAME("Different Name"), NUMBERS("Book Numbers"), ADD("New Series") }
 
     /**
      * The books with the same disagreement ("Space Team Universe → Space Team Saga").
@@ -86,13 +90,13 @@ object SeriesSweep {
             AudibleRatingService.fillIn(all)
             val changes = SeriesSync.check(all)
             books = all
-            _groups.value = groups(all, changes)
+            _groups.value = groups(all, changes, AudibleRatingService.unsure(all))
             _spellings.value = spellings(all, changes)
             _phase.value = Phase.Review
         }
     }
 
-    internal fun groups(books: List<Book>, changes: Map<String, SeriesSync.Change>): List<Group> {
+    internal fun groups(books: List<Book>, changes: Map<String, SeriesSync.Change>, unsure: Set<String> = emptySet()): List<Group> {
         val byKey = LinkedHashMap<Pair<String?, String>, Group>()
         for (b in books) {
             val c = changes[b.id] ?: continue
@@ -103,7 +107,7 @@ object SeriesSweep {
                 to -> Group("#$to", "$to: book numbers", Kind.NUMBERS, from, to, emptyList())
                 else -> Group("$from→$to", "$from → $to", Kind.RENAME, from, to, emptyList())
             }
-            byKey[from to to] = g.copy(items = g.items + Item(b, c))
+            byKey[from to to] = g.copy(items = g.items + Item(b, c, unsure = b.id in unsure))
         }
         // Renames first (the ones that most need a look), then numbers, then new series.
         return byKey.values.sortedWith(compareBy<Group> { it.kind }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
@@ -206,22 +210,26 @@ object SeriesSweep {
         job = scope.launch {
             var saved = 0
             var failed = 0
-            for ((i, p) in plan.withIndex()) {
-                // Stop lets the write in progress finish (and be logged), then syncs.
-                if (stopped) break
-                val (book, target) = p
-                _current.value = book
-                val r = SeriesSync.save(book.id, target)
-                // Already so on the server: nothing written, nothing logged.
-                if (r.error != null || r.before == null || !SeriesSync.same(r.before, r.after)) {
-                    log.add(SeriesLog.Entry(at = System.currentTimeMillis(), bookId = book.id, title = book.title, before = r.before.orEmpty(), after = r.after, error = r.error, sweep = sweep))
-                    if (r.error == null) saved++ else failed++
+            // Carries on with the app in the background, its progress in a notification.
+            BackgroundWork.run("Saving series", bookCount(plan.size)) { work ->
+                for ((i, p) in plan.withIndex()) {
+                    // Stop lets the write in progress finish (and be logged), then syncs.
+                    if (stopped || work.expired) break
+                    val (book, target) = p
+                    _current.value = book
+                    work.update(i, plan.size, "${i + 1} of ${plan.size} · ${book.title}")
+                    val r = SeriesSync.save(book.id, target)
+                    // Already so on the server: nothing written, nothing logged.
+                    if (r.error != null || r.before == null || !SeriesSync.same(r.before, r.after)) {
+                        log.add(SeriesLog.Entry(at = System.currentTimeMillis(), bookId = book.id, title = book.title, before = r.before.orEmpty(), after = r.after, error = r.error, sweep = sweep))
+                        if (r.error == null) saved++ else failed++
+                    }
+                    _phase.value = Phase.Applying(i + 1, plan.size)
                 }
-                _phase.value = Phase.Applying(i + 1, plan.size)
+                _current.value = null
+                // The library again, with the new series (many books changed: a full sync).
+                Services.books.syncAll()
             }
-            _current.value = null
-            // The library again, with the new series (many books changed: a full sync).
-            Services.books.syncAll()
             _groups.value = emptyList()
             _spellings.value = emptyList()
             _phase.value = Phase.Finished(saved, failed)
@@ -237,14 +245,37 @@ object SeriesSweep {
         _phase.value = Phase.Idle
     }
 
-    /** Puts a logged book's series back as they were. Null, or why it couldn't. */
+    private fun bookCount(n: Int) = if (n == 1) "1 book" else "$n books"
+
+    /** A series change made outside a sweep (a book's "Update Series from Audible"), logged with Undo. */
+    fun record(book: Book, saved: SeriesSync.Saved) {
+        val before = saved.before ?: return
+        if (saved.error == null && SeriesSync.same(before, saved.after)) return
+        log.add(SeriesLog.Entry(at = System.currentTimeMillis(), bookId = book.id, title = book.title, before = before, after = saved.after, error = saved.error))
+    }
+
+    /** Logs an Audible id saved to a book (or not: [error]). [run]: a Fix All's. */
+    fun logMatch(book: Book, asin: String, match: String, error: String?, run: String?) {
+        log.add(SeriesLog.Entry(at = System.currentTimeMillis(), bookId = book.id, title = book.title, before = emptyList(), after = emptyList(),
+            error = error, sweep = run, asin = asin, match = match))
+    }
+
+    /** Puts a logged book's series (or Audible id) back as they were. Null, or why it couldn't. */
     suspend fun undo(entry: SeriesLog.Entry): String? {
-        val r = SeriesSync.save(entry.bookId) { entry.before }
-        if (r.error == null) {
+        val error = if (entry.asin != null) {
+            // Saved only where there was none: back to none, and the match not used again.
+            if (Services.books.setAsin(entry.bookId, "")) {
+                AudibleRatingService.reject(entry.bookId, entry.asin)
+                null
+            } else "Couldn't undo the Audible match for ${entry.title}."
+        } else {
+            SeriesSync.save(entry.bookId) { entry.before }.error
+        }
+        if (error == null) {
             log.markUndone(entry.id)
             Services.books.refresh()
         }
-        return r.error
+        return error
     }
 
     /** Undoes every change of one sweep (newest first). How many couldn't be undone. */
@@ -267,13 +298,16 @@ class SeriesLog(private val file: File) {
         val undone: Boolean = false,
         /** The sweep it was part of (Undo All for that sweep). */
         val sweep: String? = null,
+        /** An Audible id saved to the book (Library Health's Match) instead of series, and the Audible book's title. */
+        val asin: String? = null,
+        val match: String? = null,
     ) {
         val undoable: Boolean get() = error == null && !undone
 
         val date: String get() = DATE.format(Instant.ofEpochMilli(at))
         val line: String
             get() {
-                val what = SeriesSync.Change.summary(before, after)
+                val what = asin?.let { "Audible match: ${match ?: it} ($it)" } ?: SeriesSync.Change.summary(before, after)
                 return "$date  $title: ${what.ifEmpty { "no change" }}${error?.let { "  ✗ $it" }.orEmpty()}${if (undone) "  (undone)" else ""}"
             }
     }
@@ -287,6 +321,12 @@ class SeriesLog(private val file: File) {
     fun add(e: Entry) = save { it + e }
 
     fun markUndone(id: String) = save { list -> list.map { if (it.id == id) it.copy(undone = true) else it } }
+
+    /** The log belongs to the server it was written to (signed out). */
+    @Synchronized fun clear() {
+        _entries.value = emptyList()
+        file.delete()
+    }
 
     @Synchronized private fun save(change: (List<Entry>) -> List<Entry>) {
         _entries.value = change(_entries.value).takeLast(1000)

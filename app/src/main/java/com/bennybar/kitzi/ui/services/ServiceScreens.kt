@@ -134,6 +134,7 @@ fun StatusBadge(r: ShelfarrRequest) {
 @Composable
 fun ShelfarrScreen(onOpenRequest: (Int) -> Unit) {
     val requests by Shelfarr.requests.collectAsState()
+    val onRelease by Shelfarr.onRelease.collectAsState()
     val library = rememberLibrary()
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ShelfarrBook>?>(null) }
@@ -194,31 +195,42 @@ fun ShelfarrScreen(onOpenRequest: (Int) -> Unit) {
                                 b.author?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
                                 b.year?.let { Text("$it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
-                            val existing = requests.firstOrNull { it.workId == b.workId && it.bookType == "audiobook" }
+                            val existing = requests.filter { it.workId == b.workId && it.bookType != "ebook" }.maxByOrNull { it.id }
                             when {
-                                existing != null -> StatusBadge(existing)
+                                existing != null && !existing.isFailed -> StatusBadge(existing)
                                 Shelfarr.matching(library, b.title, b.author) != null ->
                                     Text("In Library", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                else -> FilledTonalButton(onClick = { requesting = b }) { Text("Request") }
+                                else -> FilledTonalButton(onClick = { requesting = b }) { Text(if (existing != null) "Request Again" else "Request") }
                             }
                         }
                     }
                 }
             }
-            requests.isNotEmpty() -> PullToRefreshBox(
+            requests.isNotEmpty() || onRelease.isNotEmpty() -> PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 val open = requests.filter { !it.isCompleted }
                 val done = requests.filter { it.isCompleted }
+                // Out, with no sure match on Shelfarr: picked from the book's page.
+                val attention = onRelease.filter { it.needsPick == true }
+                val waiting = onRelease.filter { it.needsPick != true }.sortedBy { it.release }
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp + LocalMiniPlayerInset.current)) {
+                    if (attention.isNotEmpty()) {
+                        item { Header("Needs Attention") }
+                        items(attention, key = { "pick-${it.asin}" }) { w -> WaitingRow(w, "Out now: pick the right book to request") }
+                    }
+                    if (waiting.isNotEmpty()) {
+                        item { Header("Waiting for Release") }
+                        items(waiting, key = { "wait-${it.asin}" }) { w -> WaitingRow(w, "Out ${w.releaseDay.format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy"))}") }
+                    }
                     if (open.isNotEmpty()) {
                         item { Header("In Progress") }
                         items(open, key = { it.id }) { r -> RequestRow(r, library, { onOpenRequest(r.id) }) { deleting = r } }
                     }
                     if (done.isNotEmpty()) {
-                        item { Header("Completed") }
+                        item { Header("Ready") }
                         items(done, key = { it.id }) { r -> RequestRow(r, library, { onOpenRequest(r.id) }) { deleting = r } }
                     }
                 }
@@ -278,6 +290,29 @@ private fun RequestRow(r: ShelfarrRequest, library: List<Book>, onOpen: () -> Un
         }
         StatusBadge(r)
         IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete request", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+/** A book to request once it's out: tap for its Audible page; Request Anyway, or Cancel. */
+@Composable
+private fun WaitingRow(w: Shelfarr.OnRelease, note: String) {
+    val nav = LocalKitziNav.current
+    val book = remember(w) { com.bennybar.kitzi.data.audible.AudibleCatalog.peek(w.asin) ?: w.asBook() }
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { nav.openAudible(book) }.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(null, w.cover, 60.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(w.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            w.author?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 2)
+        }
+        Box {
+            TextButton(onClick = { menu = true }) { Text("Options") }
+            androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Request Anyway") }, onClick = { menu = false; ShelfarrSend.send(book) })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Cancel") }, onClick = { menu = false; Shelfarr.cancelOnRelease(w.asin) })
+            }
+        }
     }
 }
 
@@ -369,6 +404,18 @@ fun ShelfarrRequestScreen(id: Int, onBack: () -> Unit) {
                     if (subjects.isNotEmpty()) Line("Subjects", subjects.joinToString(", "))
                 }
             }
+            // Failed, or nothing found: the same book again.
+            val work = r.workId
+            if (r.isFailed && r.bookType != "ebook" && work != null) {
+                val scope = rememberCoroutineScope()
+                Button(onClick = {
+                    scope.launch {
+                        runCatching { Shelfarr.request(ShelfarrBook(work, r.title, r.author, null, null)) }
+                            .onSuccess { Snackbars.show("Requested ${r.title} again"); onBack() }
+                            .onFailure { Snackbars.show(it.message ?: "Couldn't request it") }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Request Again") }
+            }
             OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Delete request", color = MaterialTheme.colorScheme.error)
             }
@@ -386,96 +433,6 @@ private fun Line(label: String, value: String) {
 }
 
 private fun date(ms: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
-
-// MARK: Send to Shelfarr (an Audible book's page, Next in Series, a series' missing books)
-
-/**
- * For a book that isn't in the library, when Shelfarr is set up: Send to Shelfarr
- * (or the request's status, once there's one). [compact]: a smaller button, for
- * under a card or a row.
- */
-@Composable
-fun SendToShelfarr(title: String, author: String?, compact: Boolean = false) {
-    if (!Shelfarr.configured) return
-    val requests by Shelfarr.requests.collectAsState()
-    var busy by remember { mutableStateOf(false) }
-    var matches by remember { mutableStateOf<List<ShelfarrBook>?>(null) }
-    val scope = rememberCoroutineScope()
-    // Only when nothing's loaded yet: a series lists many of these at once.
-    LaunchedEffect(Unit) { if (Shelfarr.requests.value.isEmpty()) runCatching { Shelfarr.refresh() } }
-    val norm = remember(title) { com.bennybar.kitzi.data.audible.AudibleMatch.norm(title) }
-    val existing = requests.firstOrNull { com.bennybar.kitzi.data.audible.AudibleMatch.similar(com.bennybar.kitzi.data.audible.AudibleMatch.norm(it.title), norm) }
-    if (existing != null) {
-        Text(
-            "Requested on Shelfarr · ${existing.statusLabel}",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-        )
-        return
-    }
-    val find: () -> Unit = {
-        scope.launch {
-            busy = true
-            val t = com.bennybar.kitzi.data.audible.AudibleMatch.titleVariants(title).firstOrNull() ?: title
-            runCatching {
-                var found = Shelfarr.search(listOfNotNull(t, author).joinToString(" "))
-                if (found.isEmpty() && author != null) found = Shelfarr.search(t)
-                found
-            }.onSuccess { found ->
-                if (found.isEmpty()) Snackbars.show("Shelfarr didn't find $title")
-                else {
-                    // The likeliest first: same title, then same author.
-                    val nt = com.bennybar.kitzi.data.audible.AudibleMatch.norm(t)
-                    val na = author?.let(com.bennybar.kitzi.data.audible.AudibleMatch::norm)
-                    fun score(m: ShelfarrBook): Int {
-                        var s = if (com.bennybar.kitzi.data.audible.AudibleMatch.similar(com.bennybar.kitzi.data.audible.AudibleMatch.norm(m.title), nt)) 2 else 0
-                        val ma = m.author?.let(com.bennybar.kitzi.data.audible.AudibleMatch::norm)
-                        if (na != null && ma != null && (ma.contains(na) || na.contains(ma))) s += 1
-                        return s
-                    }
-                    matches = found.sortedByDescending(::score)
-                }
-            }.onFailure { Snackbars.show(it.message ?: "Couldn't reach Shelfarr") }
-            busy = false
-        }
-    }
-    val label: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-        if (busy) KitziLoading(Modifier.size(if (compact) 18.dp else 22.dp), color = androidx.compose.material3.LocalContentColor.current)
-        else Icon(Icons.Default.Inbox, null, Modifier.size(if (compact) 18.dp else 24.dp))
-        Text("Send to Shelfarr", modifier = Modifier.padding(start = 8.dp))
-    }
-    if (compact) FilledTonalButton(onClick = find, enabled = !busy, modifier = Modifier.fillMaxWidth(), content = label)
-    else Button(onClick = find, enabled = !busy, modifier = Modifier.fillMaxWidth(), content = label)
-    matches?.let { list ->
-        AlertDialog(
-            onDismissRequest = { matches = null },
-            title = { Text("Which book should Shelfarr get?") },
-            text = {
-                Column {
-                    Text("Shelfarr will search for the audiobook and download it to your library.", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-                    list.take(6).forEach { m ->
-                        Text(
-                            listOfNotNull(m.title, m.author, m.year?.toString()).joinToString(" · "),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                matches = null
-                                scope.launch {
-                                    runCatching { Shelfarr.request(m) }
-                                        .onSuccess { Snackbars.show("Sent ${m.title} to Shelfarr") }
-                                        .onFailure { Snackbars.show(it.message ?: "Couldn't request it") }
-                                }
-                            }.padding(vertical = 10.dp),
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { matches = null }) { Text("Cancel") } },
-        )
-    }
-}
 
 // MARK: settings
 
@@ -521,6 +478,11 @@ fun ShelfarrSettingsScreen(onBack: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp).padding(bottom = LocalMiniPlayerInset.current), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Field(url, { url = it }, "Server URL", url = true)
             Field(token, { token = it }, "API token", password = true)
+            // The token (and any password) would cross the network readable.
+            if (url.trim().startsWith("http://", ignoreCase = true)) {
+                Text("This address isn't encrypted (http): your token and password are sent readable. Use https when you can.",
+                    style = MaterialTheme.typography.bodySmall, color = Color(0xFFF59E0B))
+            }
             Note("In Shelfarr, open Profile → API tokens and create a token with search:read, requests:read and requests:write.")
             Text("To delete requests", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
             Field(username, { username = it }, "Username")

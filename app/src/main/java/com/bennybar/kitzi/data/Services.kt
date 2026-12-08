@@ -85,6 +85,7 @@ object Services {
             sleepTimer = SleepTimer(app, playback)
             queue = PlayQueue(prefs)
             com.bennybar.kitzi.data.audible.AudibleCatalog.init(app)
+            BackgroundWork.init(app)
 
             initialized = true
         }
@@ -165,6 +166,9 @@ object Services {
         // Another account mustn't inherit this one's Shelfarr or Achew.
         com.bennybar.kitzi.data.services.Shelfarr.clear()
         com.bennybar.kitzi.data.services.Achew.clear()
+        // The radar's finds, followed narrators and the changes log were this account's.
+        Radar.clear()
+        com.bennybar.kitzi.data.audible.SeriesSweep.log.clear()
         prefs.removeWithPrefixes("bookmarks_cache:", "kitzi_pending_bookmark_ops")
         books.clearCachedStats()
         books.closeLibrary()

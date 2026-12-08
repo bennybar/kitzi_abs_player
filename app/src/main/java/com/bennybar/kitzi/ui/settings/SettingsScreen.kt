@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.FilterList
@@ -239,7 +240,7 @@ fun SettingsScreen(
         }
 
         // ---------- Appearance ----------
-        if (matches("appearance", "theme", "dark", "series", "author", "player", "font", "letter", "audible", "rating", "shelves", "home", "play button", "shape", "expressive", "similar", "enjoyed", "reviews", "missing", "because", "finished", "next in series", "smart")) {
+        if (matches("appearance", "theme", "dark", "series", "author", "player", "font", "letter", "audible", "rating", "shelves", "home", "play button", "shape", "expressive", "similar", "enjoyed", "reviews", "missing", "because", "finished", "next in series", "smart", "store")) {
             Section("Appearance")
             TogglePref("ui_show_series_tab", false, "Show Series tab", "Enable the Series view")
             TogglePref(
@@ -264,6 +265,18 @@ fun SettingsScreen(
             TogglePref(UiPrefsState.K_REVIEWS, true, "Audible reviews", "The most helpful Audible reviews on each book's page")
             TogglePref(UiPrefsState.K_BECAUSE, true, "Because you finished", "On the home screen: books like the last one you finished, from Audible")
             TogglePref(UiPrefsState.K_SERIES_MISSING, true, "Series from Audible", "A series lists its books on Audible that aren't in your library, and a book's page shows the next one")
+            // Which Audible store ratings, series and new releases come from (its matches start over).
+            var store by remember { mutableStateOf(com.bennybar.kitzi.data.audible.AudibleCatalog.store) }
+            DropdownRow(
+                Icons.Default.Public, "Audible store",
+                com.bennybar.kitzi.data.audible.AudibleCatalog.stores.firstOrNull { it.id == store }?.name ?: store,
+                com.bennybar.kitzi.data.audible.AudibleCatalog.stores.map { it.id to it.name },
+            ) {
+                if (it != store) {
+                    com.bennybar.kitzi.data.audible.AudibleCatalog.setStore(it)
+                    store = it
+                }
+            }
             TogglePref("ui_letter_scroll_enabled", false, "Letter scrolling", "Show an alphabetical scrollbar in long lists", Icons.Default.SortByAlpha)
             TogglePref("ui_letter_scroll_books_alpha", false, "Books tab alphabetical order", "Required for letter scrolling in the Books tab", indent = true)
 
