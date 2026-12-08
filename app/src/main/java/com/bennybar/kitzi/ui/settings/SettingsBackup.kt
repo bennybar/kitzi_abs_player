@@ -77,6 +77,7 @@ object SettingsBackup {
         "ui_progress_primary",
         "ui_player_cover_size",
         "downloads_base_subfolder",
+        "audible_store",
         // A JSON list, kept as text (as on iOS), so it travels like any string.
         "ui_smart_shelves",
     )
