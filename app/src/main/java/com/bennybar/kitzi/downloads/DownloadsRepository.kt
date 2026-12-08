@@ -164,6 +164,16 @@ class DownloadsRepository(
         dao.deleteAll()
     }
 
+    /**
+     * Stops every download still running or queued (sign-out: they would carry on
+     * with the next account's server and token). Finished books and tracks stay.
+     */
+    suspend fun cancelAll() = withContext(Dispatchers.IO) {
+        runCatching { workManager.cancelAllWorkByTag(TAG_ALL).result.get() }
+        dao.itemIds().filter { id -> dao.tracksFor(id).any { it.status != DownloadStatus.COMPLETE } }
+            .forEach { cancel(it) }
+    }
+
     fun watch(itemId: String): Flow<ItemDownload> =
         dao.watchTracksFor(itemId).map { rows -> aggregate(itemId, rows) }
 
@@ -202,7 +212,8 @@ class DownloadsRepository(
      * The files themselves migrate for free (same directory), but the Downloads
      * screen and "is this downloaded?" both read the database, so without this the
      * user's existing downloads are invisible and the app would happily stream a
-     * book it already has on disk.
+     * book it already has on disk. Folders with nothing to adopt and no download
+     * listing them are removed (see DownloadPaths.orphanDirs).
      */
     suspend fun adoptExistingDownloads() = withContext(Dispatchers.IO) {
         val known = dao.itemIds().toSet()
@@ -236,6 +247,9 @@ class DownloadsRepository(
                     }
                 )
             }
+        // Re-read: a download queued meanwhile is listed before its folder exists.
+        val listed = dao.itemIds().toSet()
+        DownloadPaths.orphanDirs(paths.libraryDir(), listed).forEach { it.deleteRecursively() }
     }
 
     private fun mimeFor(ext: String) = when (ext.lowercase()) {

@@ -173,6 +173,18 @@ object PlaybackMath {
         (if (isLocal) 60_000L else 90_000L) shl failedSyncs.coerceIn(0, 3)
 
     /**
+     * The loaded, paused book has an unsent position, and the server's is newer
+     * (listened on another device since): where the player should move to, or null
+     * to stay. A finished book, or one already about there, stays.
+     */
+    fun continueFrom(localSavedAt: Long, serverLastUpdate: Long, serverSec: Double, serverFinished: Boolean, hereSec: Double?): Double? {
+        if (serverLastUpdate <= localSavedAt || serverFinished || hereSec == null) return null
+        return serverSec.takeIf { kotlin.math.abs(it - hereSec) > CONTINUE_MIN_SEC }
+    }
+
+    private const val CONTINUE_MIN_SEC = 3.0
+
+    /**
      * One chapter per track, for books the server gives no chapters for.
      * Requires known durations: with unknown ones every chapter would start at
      * the same place.

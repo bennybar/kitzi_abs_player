@@ -153,4 +153,18 @@ class PlaybackMathTest {
         assertEquals(480_000L, PlaybackMath.reportIntervalMs(isLocal = true, failedSyncs = 10))
         assertEquals(720_000L, PlaybackMath.reportIntervalMs(isLocal = false, failedSyncs = 10))
     }
+
+    /** iOS 2.0.411: a paused book's unsent position mustn't stand over newer progress from elsewhere. */
+    @Test
+    fun `a newer server position moves the loaded paused book there`() {
+        assertEquals(5000.0, PlaybackMath.continueFrom(1_000, 2_000, 5000.0, false, 1200.0)!!, 0.0)
+    }
+
+    @Test
+    fun `an older server position, a finished book or one about here stays`() {
+        assertNull(PlaybackMath.continueFrom(2_000, 1_000, 5000.0, false, 1200.0))
+        assertNull(PlaybackMath.continueFrom(1_000, 2_000, 5000.0, true, 1200.0))
+        assertNull(PlaybackMath.continueFrom(1_000, 2_000, 1202.0, false, 1200.0))
+        assertNull(PlaybackMath.continueFrom(1_000, 2_000, 5000.0, false, null))
+    }
 }

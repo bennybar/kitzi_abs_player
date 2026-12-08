@@ -196,6 +196,14 @@ fun DownloadsScreen(onOpenBook: (String) -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // At large text sizes the free space goes underneath: on one line
+                        // the sizes broke in two.
+                        val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
+                        val free = @Composable {
+                            freeBytes?.let {
+                                Text("${formatSize(it)} free", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(formatSize(bytes), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(
@@ -204,10 +212,9 @@ fun DownloadsScreen(onOpenBook: (String) -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f).padding(start = 6.dp),
                             )
-                            freeBytes?.let {
-                                Text("${formatSize(it)} free", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            if (!stacked) free()
                         }
+                        if (stacked) free()
                         if (finished.isNotEmpty()) {
                             // The quick win: books you've finished that are still here.
                             FilledTonalButton(onClick = { confirmRemoveFinished = true }, modifier = Modifier.fillMaxWidth()) {

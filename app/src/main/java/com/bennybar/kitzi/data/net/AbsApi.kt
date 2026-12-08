@@ -221,7 +221,7 @@ class AbsApi(
 
     /** A page of the user's listening sessions, newest first (every device's). */
     fun listeningSessions(page: Int): JsonObject? {
-        val (code, body) = get("/api/me/listening-sessions?itemsPerPage=100&page=$page")
+        val (code, body) = get("/api/me/listening-sessions?itemsPerPage=500&page=$page")
         if (code != 200) return null
         return parse(body) as? JsonObject
     }

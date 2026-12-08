@@ -65,10 +65,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bennybar.kitzi.data.Services
 import com.bennybar.kitzi.data.model.Book
-import com.bennybar.kitzi.data.model.arr
-import com.bennybar.kitzi.data.model.num
-import com.bennybar.kitzi.data.model.obj
-import com.bennybar.kitzi.data.model.str
 import com.bennybar.kitzi.ui.audible.LocalKitziNav
 import com.bennybar.kitzi.ui.common.ScreenHeader
 import com.bennybar.kitzi.ui.common.formatHm
@@ -106,8 +102,8 @@ private class YearReview(
     class Entry(val name: String, val sec: Double, val book: Book?)
 }
 
-/** Built from the sessions (newest first, paged) and the library; null when the server can't be asked. */
-private suspend fun loadYearReview(year: Int): YearReview? {
+/** Built from the listening sessions (see ListeningSessions) and the library. */
+private suspend fun buildYearReview(year: Int, sessions: Collection<Listened>): YearReview {
     val zone = ZoneId.systemDefault()
     val from = LocalDate.of(year, 1, 1)
     val to = from.plusYears(1)
@@ -117,30 +113,17 @@ private suspend fun loadYearReview(year: Int): YearReview? {
     val perDay = HashMap<LocalDate, Double>()
     val firstSession = HashMap<String, LocalDate>()
     val perMonth = DoubleArray(12)
-    var page = 0
-    pages@ while (page < 200) {
-        val root = Services.books.listeningSessions(page) ?: if (page == 0) return null else break
-        val sessions = root["sessions"].arr().orEmpty().mapNotNull { it.obj() }
-        if (sessions.isEmpty()) break
-        for (s in sessions) {
-            val day = s["date"].str()?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                ?: s["startedAt"].num()?.let { Instant.ofEpochMilli(it.toLong()).atZone(zone).toLocalDate() }
-                ?: continue
-            // Newest first: past the year's start, done.
-            if (day < from) break@pages
-            if (day >= to) continue
-            val id = s["libraryItemId"].str() ?: continue
-            val sec = s["timeListening"].num() ?: 0.0
-            if (sec <= 0) continue
-            perBook.merge(id, sec, Double::plus)
-            perDay.merge(day, sec, Double::plus)
-            perMonth[day.monthValue - 1] += sec
-            s["displayTitle"].str()?.let { titles.putIfAbsent(id, it) }
-            s["displayAuthor"].str()?.let { authorsOf.putIfAbsent(id, it) }
-            if (firstSession[id]?.isAfter(day) != false) firstSession[id] = day
-        }
-        page++
-        if (page >= (root["numPages"].num()?.toInt() ?: 1)) break
+    // Newest first, as the server lists them (the first title and author seen win).
+    for (s in sessions.sortedByDescending { it.updated }) {
+        val day = runCatching { LocalDate.parse(s.day) }.getOrNull() ?: continue
+        if (day < from || day >= to || s.sec <= 0) continue
+        val id = s.item
+        perBook.merge(id, s.sec, Double::plus)
+        perDay.merge(day, s.sec, Double::plus)
+        perMonth[day.monthValue - 1] += s.sec
+        s.title?.let { titles.putIfAbsent(id, it) }
+        s.author?.let { authorsOf.putIfAbsent(id, it) }
+        if (firstSession[id]?.isAfter(day) != false) firstSession[id] = day
     }
 
     // Finished this year, newest first (by when the book was last touched: the
@@ -199,6 +182,8 @@ fun YearInReviewScreen(onBack: () -> Unit) {
     var year by rememberSaveable { mutableIntStateOf(now) }
     var review by remember { mutableStateOf<YearReview?>(null) }
     var failed by remember { mutableStateOf(false) }
+    /** Pages of sessions read, of how many. */
+    var reading by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showYears by remember { mutableStateOf(false) }
     // The month bars grow in once the year is shown.
     var grown by remember { mutableStateOf(false) }
@@ -208,9 +193,25 @@ fun YearInReviewScreen(onBack: () -> Unit) {
     LaunchedEffect(year) {
         // The previous year stays (dimmed) until the new one is in: no blank page.
         failed = false
-        grown = false
-        val r = loadYearReview(year)
-        if (r == null) { review = null; failed = true } else { review = r; grown = true }
+        reading = null
+        // The bars grow in when the year first appears.
+        suspend fun show(r: YearReview) {
+            if (review?.year != r.year) {
+                grown = false
+                review = r
+                kotlinx.coroutines.delay(150)
+            } else review = r
+            grown = true
+        }
+        // What's on the phone at once, then the server's newer sessions in place.
+        ListeningSessions.cached(year)?.let { show(buildYearReview(year, it)) }
+        val sessions = ListeningSessions.load(year) { done, total -> reading = done to total }
+        reading = null
+        if (sessions == null) {
+            if (review?.year != year) { review = null; failed = true }
+            return@LaunchedEffect
+        }
+        show(buildYearReview(year, sessions))
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -256,6 +257,7 @@ fun YearInReviewScreen(onBack: () -> Unit) {
                     .alpha(if (r.year == year) 1f else 0.4f),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                reading?.takeIf { it.second > 1 }?.let { ReadingProgress(it) }
                 YearCard(r, Modifier.drawWithContent {
                     cardLayer.record { this@drawWithContent.drawContent() }
                     drawLayer(cardLayer)
@@ -297,10 +299,26 @@ fun YearInReviewScreen(onBack: () -> Unit) {
                 "Your listening history comes from the server. Check your connection.",
             )
             else -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                com.bennybar.kitzi.ui.common.KitziLoading()
-                Text("Adding up $year…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                val p = reading
+                if (p != null && p.second > 1) {
+                    Box(Modifier.padding(horizontal = 40.dp)) { ReadingProgress(p) }
+                } else {
+                    com.bennybar.kitzi.ui.common.KitziLoading()
+                    Text("Reading your listening…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ReadingProgress(p: Pair<Int, Int>) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { p.first.toFloat() / p.second },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("Reading your listening… ${p.first} of ${p.second}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -322,7 +340,12 @@ private fun YearCard(r: YearReview, modifier: Modifier) {
         }
         Text("${Math.round(r.totalSec / 3600)} hours", fontSize = 44.sp, fontWeight = FontWeight.Black, color = Color.White)
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            listOf("${r.finished.size}" to "finished", "${r.days}" to "days", "${r.longestStreak}" to "day streak").forEach { (value, label) ->
+            // (A zero isn't worth a place: "0 finished" led the card.)
+            listOfNotNull(
+                ("${r.finished.size}" to "finished").takeIf { r.finished.isNotEmpty() },
+                "${r.days}" to "days",
+                ("${r.longestStreak}" to "day streak").takeIf { r.longestStreak > 1 },
+            ).forEach { (value, label) ->
                 Column {
                     Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
                     Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
@@ -371,6 +394,7 @@ private fun YearSection(title: String?, content: @Composable () -> Unit) {
 private fun MonthBars(perMonthSec: DoubleArray, grown: Boolean, locale: java.util.Locale) {
     val grow by animateFloatAsState(if (grown) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow), label = "months")
     val max = perMonthSec.max().coerceAtLeast(3600.0)
+    val narrow = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
     Row(Modifier.fillMaxWidth().height(150.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
         perMonthSec.forEachIndexed { i, sec ->
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
@@ -381,7 +405,8 @@ private fun MonthBars(perMonthSec: DoubleArray, grown: Boolean, locale: java.uti
                         .background(MaterialTheme.colorScheme.primary),
                 )
                 Text(
-                    java.time.Month.of(i + 1).getDisplayName(TextStyle.SHORT, locale),
+                    // Single letters at large text sizes: twelve short names don't fit.
+                    java.time.Month.of(i + 1).getDisplayName(if (narrow) TextStyle.NARROW else TextStyle.SHORT, locale),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

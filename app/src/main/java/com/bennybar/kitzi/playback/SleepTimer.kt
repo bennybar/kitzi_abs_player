@@ -4,11 +4,13 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface SleepMode {
     data object Off : SleepMode
@@ -45,6 +47,23 @@ class SleepTimer(context: android.content.Context, private val controller: Playb
     private val _mode = MutableStateFlow<SleepMode>(SleepMode.Off)
     val mode: StateFlow<SleepMode> = _mode.asStateFlow()
 
+    /** Cuts a wait short: see [wake]. */
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * The position or speed moved (a skip, a seek, a speed change): the timer counts
+     * again at once. It sleeps up to 30 s at a time, and meanwhile a jump past the
+     * chapter's end, or a faster speed, played on past where it should have paused.
+     */
+    fun wake() {
+        if (job != null) wakeups.trySend(Unit)
+    }
+
+    /** Waits [ms], or less if [wake] is called. */
+    private suspend fun nap(ms: Long) {
+        withTimeoutOrNull(ms) { wakeups.receive() }
+    }
+
     fun startDuration(minutes: Int) = startDurationUntil(SystemClock.elapsedRealtime() + minutes * 60_000L)
 
     private fun startDurationUntil(endsAt: Long) {
@@ -70,7 +89,7 @@ class SleepTimer(context: android.content.Context, private val controller: Playb
                 // least every 30 s: delay runs on uptime, which stops while the CPU
                 // sleeps, so one long delay could fire late; the clock above decides.
                 val untilNext = if (remainingMs > SHAKE_WINDOW_MS) remainingMs - SHAKE_WINDOW_MS else remainingMs
-                delay(untilNext.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS))
+                nap(untilNext.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS))
             }
         }
     }
@@ -81,6 +100,7 @@ class SleepTimer(context: android.content.Context, private val controller: Playb
         val itemId = controller.nowPlaying.value?.itemId ?: return false
 
         cancel()
+        wakeups.tryReceive() // (a wake from before it started)
         var targetEndSec = chapter.endSec
         var seenSeeks = controller.seekGeneration
 
@@ -119,7 +139,7 @@ class SleepTimer(context: android.content.Context, private val controller: Playb
                 // so a seek or speed change is picked up. Paused, just re-check.
                 val speed = if (controller.player.isPlaying) controller.player.playbackParameters.speed else 0f
                 val waitMs = if (speed > 0f) ((remaining - 0.25) / speed * 1000).toLong() else MAX_WAIT_MS
-                delay(waitMs.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS))
+                nap(waitMs.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS))
             }
         }
         return true

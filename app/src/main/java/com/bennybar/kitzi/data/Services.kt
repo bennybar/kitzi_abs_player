@@ -50,6 +50,13 @@ object Services {
     /** Opens What Next? (the action of "Finished … · What next?"); set by the app's UI. */
     var openWhatNext: () -> Unit = {}
 
+    /** "Finished X · What next?", once (the app is on screen). */
+    fun showFinishedOffer() {
+        val title = playback.finishedOffer.value ?: return
+        playback.clearFinishedOffer()
+        com.bennybar.kitzi.ui.common.Snackbars.show(if (title.isBlank()) "Finished" else "Finished $title", "What next?") { openWhatNext() }
+    }
+
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -119,6 +126,7 @@ object Services {
         playback.onPaused = {
             if (prefs.getBoolean("pause_cancels_sleep_timer", true)) sleepTimer.cancel()
         }
+        playback.onMoved = { sleepTimer.wake() }
 
         // When a book finishes: advance the queue, and honour delete-on-finish.
         // Both are wired here rather than in the player so they work even when the
@@ -130,17 +138,24 @@ object Services {
                 }
             }
             val next = queue.peekNext(finishedId)
+            // The book's end is its last chapter's: an end-of-chapter sleep timer stops
+            // here (the next book is loaded, paused). A duration timer carries on.
+            val sleepHere = sleepTimer.mode.value is com.bennybar.kitzi.playback.SleepMode.EndOfChapter
+            if (sleepHere) sleepTimer.cancel()
             if (next == null) {
-                // Nothing queued: an offer of what to listen to next.
-                val title = playback.nowPlaying.value?.takeIf { it.itemId == finishedId }?.title
-                com.bennybar.kitzi.ui.common.Snackbars.show(title?.let { "Finished $it" } ?: "Finished", "What next?") { openWhatNext() }
+                // Nothing queued: an offer of what to listen to next, once the app is
+                // on screen (see PlaybackController.finishedOffer).
+                playback.offerFinished(playback.nowPlaying.value?.takeIf { it.itemId == finishedId }?.title.orEmpty())
             } else {
                 CoroutineScope(Dispatchers.Main).launch {
                     // Only drop it from the queue once it actually started. A book the
                     // server refused used to be removed anyway, so playback stopped
                     // and the entry was gone with no way to retry it.
-                    val started = runCatching { playback.playItem(next.id) }.getOrDefault(false)
+                    val started = runCatching { playback.playItem(next.id, startPlaying = !sleepHere) }.getOrDefault(false)
                     if (started) queue.consume(next.id)
+                    if (started && sleepHere) {
+                        com.bennybar.kitzi.ui.common.Snackbars.show("Paused at the end of the chapter", "Keep listening") { playback.resume() }
+                    }
                 }
             }
         }
@@ -155,9 +170,13 @@ object Services {
      */
     suspend fun signOut() {
         runCatching { playback.stopAndAwait() }
+        sleepTimer.cancel()
+        playback.clearFinishedOffer()
         // Positions saved offline belong to this account: last chance to push them.
         runCatching { playback.flushPendingProgress() }
         runCatching { books.flushPendingBookmarks() }
+        // Downloads still going would fetch from the next account's server.
+        runCatching { downloads.cancelAll() }
         withContext(Dispatchers.IO) { auth.logout() }
         runCatching { books.clearProgress() }
         // ...and the local copies go, or they'd win the next account's resume.
@@ -167,6 +186,8 @@ object Services {
         com.bennybar.kitzi.data.services.Achew.clear()
         prefs.removeWithPrefixes("bookmarks_cache:", "kitzi_pending_bookmark_ops")
         books.clearCachedStats()
+        // Year in Review's listening sessions are this account's.
+        com.bennybar.kitzi.ui.stats.ListeningSessions.clear()
         books.closeLibrary()
         prefs.remove(PlaybackController.KEY_LAST_ITEM)
         queue.clear()

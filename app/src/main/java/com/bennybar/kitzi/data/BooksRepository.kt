@@ -88,6 +88,13 @@ data class DetailedStats(
     val totalSec: Double,
 )
 
+/** [row] moved to [sec] (a new row when there was none). */
+internal fun progressAt(row: MediaProgressEntity?, itemId: String, sec: Double, durationSec: Double?, now: Long): MediaProgressEntity {
+    val base = row ?: MediaProgressEntity(itemId, 0.0, false, 0.0, durationSec ?: 0.0, now)
+    val total = base.durationSec.takeIf { it > 0 } ?: durationSec ?: 0.0
+    return base.copy(currentTimeSec = sec, durationSec = total, progress = if (total > 0) (sec / total).coerceIn(0.0, 1.0) else 0.0)
+}
+
 /**
  * The library: server sync into Room, and every read served from Room.
  */
@@ -1261,6 +1268,18 @@ class BooksRepository(
 
     suspend fun progressFor(id: String): MediaProgressEntity? = withContext(Dispatchers.IO) {
         dao.progressFor(id)
+    }
+
+    /**
+     * The book's progress as it is right now, for an Undo to put back: the playing
+     * book's row is from its last report (up to minutes old), so its place is the
+     * player's. Call on the main thread (it reads the player).
+     */
+    suspend fun progressNow(id: String): MediaProgressEntity? {
+        val pc = Services.playback
+        val here = pc.nowPlaying.value?.takeIf { it.itemId == id }?.let { pc.globalPositionSec() }
+        val row = progressFor(id)
+        return if (here == null) row else progressAt(row, id, here, pc.totalDurationSec(), System.currentTimeMillis())
     }
 
     /**
