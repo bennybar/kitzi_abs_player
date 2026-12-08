@@ -143,7 +143,10 @@ object SeriesSync {
         val asin = AudibleRatingService.asin(book)?.uppercase() ?: return "Audible doesn't have ${book.title}."
         val audible = audibleSeries(listOf(asin), mainLanguage(matches()))[asin]?.takeIf { it.isNotEmpty() }
             ?: return "Audible doesn't list ${book.title} in a series (in your library's language)."
-        return save(book.id) { merge(it, audible) }.error
+        val saved = save(book.id) { merge(it, audible) }
+        // In the Changes Log, with Undo.
+        SeriesSweep.record(book, saved)
+        return saved.error
     }
 
     /**

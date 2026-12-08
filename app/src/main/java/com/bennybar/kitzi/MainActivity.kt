@@ -643,6 +643,7 @@ private fun App() {
                 openAchew = { pushOverlay(Overlay.AchewWeb) },
                 openNarrator = { pushOverlay(Overlay.Narrator(it)) },
                 openSeries = { name, ref, language -> pushOverlay(Overlay.SeriesBooks(name, ref?.asin, language)) },
+                openShelfarrRequest = { pushOverlay(Overlay.ShelfarrRequest(it)) },
             )
         }
         // The "Finished … · What next?" snackbar's action, from wherever the book ended.
@@ -657,6 +658,7 @@ private fun App() {
             when (i.getStringExtra(com.bennybar.kitzi.data.Notifier.EXTRA_OPEN)) {
                 "audible" -> i.getStringExtra(com.bennybar.kitzi.data.Notifier.EXTRA_ASIN)?.let { pushOverlay(Overlay.Audible(it)) }
                 "releases" -> pushOverlay(Overlay.Releases)
+                "shelfarr" -> i.getStringExtra(com.bennybar.kitzi.data.Notifier.EXTRA_ID)?.toIntOrNull()?.let { pushOverlay(Overlay.ShelfarrRequest(it)) }
                 "book" -> {
                     val title = i.getStringExtra(com.bennybar.kitzi.data.Notifier.EXTRA_TITLE) ?: return@LaunchedEffect
                     val book = com.bennybar.kitzi.data.services.Shelfarr.matching(
@@ -672,6 +674,8 @@ private fun App() {
                 LocalMiniPlayerInset provides if (playerIsTabFull) 0.dp else barInset,
                 com.bennybar.kitzi.ui.audible.LocalKitziNav provides nav,
             ) {
+                // Which of Shelfarr's results to request (from any screen).
+                com.bennybar.kitzi.ui.services.ShelfarrPickerHost()
                 // Screens cross-fade on change — a quick, snappy transition.
                 androidx.compose.animation.Crossfade(
                     targetState = overlay to tab,

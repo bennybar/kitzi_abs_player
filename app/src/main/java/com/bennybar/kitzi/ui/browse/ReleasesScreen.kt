@@ -1,5 +1,6 @@
 package com.bennybar.kitzi.ui.browse
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -20,6 +22,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +35,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bennybar.kitzi.data.Radar
 import com.bennybar.kitzi.data.RadarFind
 import com.bennybar.kitzi.data.Services
+import com.bennybar.kitzi.data.audible.AudibleBook
+import com.bennybar.kitzi.data.audible.AudibleCatalog
+import com.bennybar.kitzi.data.services.Shelfarr
+import com.bennybar.kitzi.ui.services.ShelfarrMenuItems
+import com.bennybar.kitzi.ui.services.shelfarrState
 import com.bennybar.kitzi.ui.audible.AudibleCover
 import com.bennybar.kitzi.ui.common.ScreenHeader
 import com.bennybar.kitzi.ui.common.SectionHeader
@@ -84,14 +95,26 @@ fun ReleasesScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     }
 }
 
+/** The Audible book a find is (as much as the find kept, when its page wasn't loaded this session). */
+private fun RadarFind.book(): AudibleBook = AudibleCatalog.peek(asin) ?: AudibleBook(
+    asin = asin, title = title, subtitle = null, authors = author?.split(", ").orEmpty(), narrators = emptyList(),
+    coverUrl = cover, thumbUrl = cover, stars = null, ratingCount = 0, performanceStars = null, storyStars = null,
+    minutes = null, format = null, kind = null, releaseDate = releaseDate, language = null, publisher = null,
+    seriesRefs = emptyList(), genreRefs = emptyList(), summary = null,
+)
+
 @Composable
 private fun FindRow(f: RadarFind, today: LocalDate, onClick: () -> Unit) {
+    val book = remember(f) { f.book() }
+    // Long press: request it on Shelfarr (or when it's out).
+    var menu by remember { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .combinedClickable(onClick = onClick, onLongClick = if (Shelfarr.configured) ({ menu = true }) else null),
     ) {
+        if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) { ShelfarrMenuItems(book) { menu = false } }
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             AudibleCover(f.cover, 56.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -104,6 +127,9 @@ private fun FindRow(f: RadarFind, today: LocalDate, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                shelfarrState(book)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

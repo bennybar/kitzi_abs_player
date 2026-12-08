@@ -224,7 +224,7 @@ fun NextInSeriesCard(book: Book) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Not here: straight to Shelfarr from the card.
-                if (mine == null) com.bennybar.kitzi.ui.services.SendToShelfarr(n.title, n.authors.firstOrNull(), compact = true)
+                if (mine == null) com.bennybar.kitzi.ui.services.SendToShelfarr(n, compact = true)
             }
         }
     }
@@ -250,12 +250,15 @@ fun SeriesLadder(
     /** Your books Audible puts in this series that the server doesn't. */
     var alsoMine by remember(series) { mutableStateOf<List<SeriesRung.Mine>>(emptyList()) }
     var done by remember(series) { mutableStateOf(false) }
+    /** Audible's id for the series (each book's number in it). */
+    var seriesAsin by remember(series) { mutableStateOf(ref?.asin) }
     val today = remember { LocalDate.now() }
     LaunchedEffect(series, books.size) {
         if ((books.isEmpty() && ref == null) || missing != null) return@LaunchedEffect
         try {
             val found = ref?.let { it to language } ?: runCatching { AudibleCatalog.seriesFor(series, books) }.getOrNull() ?: return@LaunchedEffect
             val all = runCatching { AudibleCatalog.seriesBooks(found.first, found.second) }.getOrNull() ?: return@LaunchedEffect
+            seriesAsin = found.first.asin
             val matches = LibraryMatcher.matchAll(all)
             val also = AudibleCatalog.alsoMine(all, found.first.asin, matches, books.map { it.id }.toSet())
             alsoMine = also
@@ -283,6 +286,11 @@ fun SeriesLadder(
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp),
             )
         }
+        // The single books (not box sets) that are out, all at once.
+        val singles = remember(m, seriesAsin) {
+            m.map { it.book }.filter { b -> seriesAsin?.let { AudibleCatalog.numbers(AudibleCatalog.sequenceLabel(b, it)).size == 1 } ?: true }
+        }
+        com.bennybar.kitzi.ui.services.ShelfarrBulkRequest(singles)
     } else if (!done) {
         LoadingRow()
     }
@@ -292,13 +300,12 @@ fun SeriesLadder(
             is SeriesRung.Missing -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val b = rung.book
                 // "Book 4 · Not in your library", or "Books 1-3 · Coming 12 Mar 2027".
-                val seq = b.seriesRefs.firstNotNullOfOrNull { it.sequence }?.let { if (it.contains("-")) "Books $it" else "Book $it" }
+                val seq = (seriesAsin?.let { AudibleCatalog.sequenceLabel(b, it) } ?: b.seriesRefs.firstNotNullOfOrNull { it.sequence })
+                    ?.let { if (it.contains("-")) "Books $it" else "Book $it" }
                 AudibleRow(b, false, note = listOfNotNull(seq, coming(b) ?: "Not in your library").joinToString(" · ")) { nav.openAudible(b) }
-                // Out already: straight to Shelfarr from here.
-                if (b.releaseDay?.isAfter(today) != true) {
-                    Box(Modifier.padding(horizontal = 16.dp)) {
-                        com.bennybar.kitzi.ui.services.SendToShelfarr(b.title, b.authors.firstOrNull(), compact = true)
-                    }
+                // Straight to Shelfarr from here (a coming one: when it's out).
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    com.bennybar.kitzi.ui.services.SendToShelfarr(b, compact = true)
                 }
             }
         }
@@ -343,7 +350,7 @@ fun SeriesStripCard(book: Book) {
             val mine = slots.count { it is SeriesRung.Mine }
             val coming = slots.count { it is SeriesRung.Missing && it.book.releaseDay?.isAfter(today) == true }
             val missing = slots.size - mine - coming
-            val nextMissing = slots.firstOrNull { it is SeriesRung.Missing && it.number > s.number && it.book.releaseDay?.isAfter(today) != true } as SeriesRung.Missing?
+            val nextMissing = slots.firstOrNull { it is SeriesRung.Missing && it.number > s.number } as SeriesRung.Missing?
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     Modifier.fillMaxWidth().clickable { nav.openSeries(s.name, if (book.series == null) s.ref else null, s.language) },
@@ -410,9 +417,10 @@ fun SeriesStripCard(book: Book) {
                             style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        com.bennybar.kitzi.ui.services.SendToShelfarr(next.book.title, next.book.authors.firstOrNull(), compact = true)
+                        com.bennybar.kitzi.ui.services.SendToShelfarr(next.book, compact = true)
                     }
                 }
+                com.bennybar.kitzi.ui.services.ShelfarrBulkRequest(slots.filterIsInstance<SeriesRung.Missing>().map { it.book })
             }
         }
     }

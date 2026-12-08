@@ -1,6 +1,10 @@
 package com.bennybar.kitzi.data.services
 
 import com.bennybar.kitzi.data.Services
+import com.bennybar.kitzi.data.audible.AudibleBook
+import com.bennybar.kitzi.data.audible.AudibleCatalog
+import com.bennybar.kitzi.data.audible.AudibleMatch
+import com.bennybar.kitzi.data.audible.LibraryMatcher
 import com.bennybar.kitzi.data.model.Book
 import com.bennybar.kitzi.data.model.arr
 import com.bennybar.kitzi.data.model.int
@@ -11,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -28,6 +34,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 /** A book found by Shelfarr's search, ready to be requested. */
@@ -46,17 +53,29 @@ data class ShelfarrRequest(
     val requestedBy: String?,
     val createdVia: String?,
     val externalSource: String?,
+    /** The title as compared with Audible's ([AudibleMatch.titleKey]), worked out once. */
+    val fullTitle: String = AudibleMatch.titleKey(title).first,
 ) {
     val isCompleted get() = status == "completed"
     /** Still moving on the server: worth checking again soon. */
     val isWorking get() = status in setOf("pending", "searching", "downloading", "processing")
+    /** Failed, or nothing found: worth requesting again, and not "already requested". */
+    val isFailed get() = status == "failed" || status == "not_found"
+    /** Stopped short of the library: worth a notification. */
+    val isStuck get() = status in STUCK
 
     val statusLabel: String
         get() = when (status) {
             "not_found" -> "Not Found"
             "awaiting_purchase" -> "Needs Purchase"
+            "pending" -> "Queued"
+            "completed" -> "Ready"
             else -> status.replaceFirstChar { it.uppercase() }
         }
+
+    companion object {
+        val STUCK = setOf("failed", "not_found", "awaiting_purchase")
+    }
 
     /** What the status means, in a sentence. */
     val statusDetail: String
@@ -124,6 +143,53 @@ object Shelfarr {
 
     private val _requests = MutableStateFlow<List<ShelfarrRequest>>(emptyList())
     val requests: StateFlow<List<ShelfarrRequest>> = _requests
+    /** When [requests] last came from the server (ms; null: not yet). */
+    @Volatile var refreshedAt: Long? = null
+        private set
+    @Volatile private var askedAt = 0L
+
+    /**
+     * A request Kitzi sent for an Audible book (kept by its ASIN): which request it
+     * became, and the book. This server's, so not in the settings backup.
+     */
+    @Serializable
+    data class Sent(val requestId: Int?, val workId: String, val title: String, val author: String?)
+
+    /** An upcoming Audible book to request once it's out ("Request When Released"). */
+    @Serializable
+    data class OnRelease(
+        val asin: String,
+        val title: String,
+        val author: String? = null,
+        val cover: String? = null,
+        /** "2027-03-12". */
+        val release: String,
+        /** Out, but Shelfarr has no sure match and no notification could say so: it waits here to be picked from its Audible page. */
+        val needsPick: Boolean? = null,
+    ) {
+        val releaseDay: LocalDate get() = runCatching { LocalDate.parse(release.take(10)) }.getOrDefault(LocalDate.MIN)
+    }
+
+    private val _sent by lazy { MutableStateFlow(load<Map<String, Sent>>("shelfarr_sent") ?: emptyMap()) }
+    val sent: StateFlow<Map<String, Sent>> get() = _sent
+    private val _onRelease by lazy { MutableStateFlow(load<List<OnRelease>>("shelfarr_on_release") ?: emptyList()) }
+    val onRelease: StateFlow<List<OnRelease>> get() = _onRelease
+    /** [sendReleased] is running (the app opening and a background check both start it). */
+    @Volatile var sendingReleased = false
+        private set
+
+    private inline fun <reified T> load(key: String): T? =
+        runCatching { json.decodeFromString<T>(Services.prefs.getString(key).orEmpty()) }.getOrNull()
+
+    private fun setSent(map: Map<String, Sent>) {
+        _sent.value = map
+        Services.prefs.putString("shelfarr_sent", json.encodeToString(map))
+    }
+
+    private fun setOnRelease(list: List<OnRelease>) {
+        _onRelease.value = list
+        Services.prefs.putString("shelfarr_on_release", json.encodeToString(list))
+    }
 
     /** Checks the address and token (and the login, if given), and keeps them if they work. */
     suspend fun connect(url: String, token: String, username: String = "", password: String = "") = withContext(Dispatchers.IO) {
@@ -135,6 +201,7 @@ object Shelfarr {
         val hasLogin = user.isNotEmpty() && password.isNotEmpty()
         web = newWeb()
         if (hasLogin && !webLogin(base, user, password)) throw ServiceFailure("Shelfarr rejected the username or password.")
+        if (base != baseUrl) { setSent(emptyMap()); forgetStatuses() }
         store.setSecret("shelfarr_url", base)
         store.setSecret("shelfarr_token", t)
         setLogin(if (hasLogin) user else null, if (hasLogin) password else null)
@@ -142,11 +209,28 @@ object Shelfarr {
 
     fun clear() {
         _requests.value = emptyList()
+        refreshedAt = null
+        setSent(emptyMap())
+        setOnRelease(emptyList())
+        forgetStatuses()
         web = newWeb()
         store.setSecret("shelfarr_url", null)
         store.setSecret("shelfarr_token", null)
         setLogin(null, null)
     }
+
+    /**
+     * The statuses the notifications compare with are one server's: forgotten, the
+     * next check only notes them (no burst of old news).
+     */
+    fun forgetStatuses() {
+        listOf("shelfarr_statuses", "shelfarr_stuck_told", "shelfarr_checked_at").forEach { Services.prefs.remove(it) }
+    }
+
+    /** Each request's status as last seen (id to status). */
+    internal fun statuses(): Map<String, String> = load<Map<String, String>>("shelfarr_statuses") ?: emptyMap()
+
+    internal fun saveStatuses(map: Map<String, String>) = Services.prefs.putString("shelfarr_statuses", json.encodeToString(map))
 
     private fun setLogin(username: String?, password: String?) {
         store.setSecret("shelfarr_username", username)
@@ -162,7 +246,9 @@ object Shelfarr {
     }
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        val answer = call("/api/v1/requests?limit=100")
+        askedAt = System.currentTimeMillis()
+        // The answer has no paging fields to follow, so one big page.
+        val answer = call("/api/v1/requests?limit=500")
         _requests.value = (answer as? JsonObject)?.get("requests").arr().orEmpty().mapNotNull { el ->
             val r = el.obj() ?: return@mapNotNull null
             val book = r["book"].obj() ?: return@mapNotNull null
@@ -181,10 +267,126 @@ object Shelfarr {
                 externalSource = r["request"].obj()?.get("external_source").str(),
             )
         }
+        refreshedAt = System.currentTimeMillis()
     }
 
-    /** Starts a real search and download on the server. */
-    suspend fun request(book: ShelfarrBook) = withContext(Dispatchers.IO) {
+    /** A refresh, unless there was one in the last minute (however many screens ask). */
+    suspend fun refreshIfStale() {
+        if (!configured || System.currentTimeMillis() - askedAt <= 60_000) return
+        runCatching { refresh() }
+    }
+
+    /** The request for an Audible book, failed ones included (see the three-argument [requestFor]). */
+    fun requestFor(book: AudibleBook): ShelfarrRequest? = requestFor(book, _requests.value, sent.value[book.asin])
+
+    /** The one Kitzi sent for the book, else the newest audiobook request with the same full title by the same author. */
+    fun requestFor(book: AudibleBook, requests: List<ShelfarrRequest>, sent: Sent?): ShelfarrRequest? {
+        if (sent != null) requests.filter { it.id == sent.requestId || it.workId == sent.workId }.maxByOrNull { it.id }?.let { return it }
+        val full = AudibleMatch.titleKey(book.title).first
+        return requests.filter { it.bookType != "ebook" && it.fullTitle == full && AudibleMatch.sameAuthor(listOfNotNull(it.author), book.authors) }
+            .maxByOrNull { it.id }
+    }
+
+    /** Of a series' missing books, the ones to request all at once: out already, and not requested (or the request failed). */
+    fun requestable(books: List<AudibleBook>, today: LocalDate = LocalDate.now()): List<AudibleBook> {
+        if (!configured) return emptyList()
+        return books.filter { b -> b.releaseDay?.isAfter(today) != true && requestFor(b)?.isFailed != false }
+    }
+
+    /** 2 for the same title, 1 for the same author (named on both). */
+    fun score(m: ShelfarrBook, book: AudibleBook): Int =
+        (if (AudibleMatch.sameTitle(m.title, book.title)) 2 else 0) +
+            (if (m.author != null && book.authors.isNotEmpty() && AudibleMatch.sameAuthor(listOf(m.author), book.authors)) 1 else 0)
+
+    /** Shelfarr's results, the likeliest first, and the one that surely is the book. */
+    data class Ranked(val results: List<ShelfarrBook>, val exact: ShelfarrBook?)
+
+    /** The likeliest first (same title, then same author); exact: the only result with the book's title and author. */
+    fun ranked(found: List<ShelfarrBook>, book: AudibleBook): Ranked {
+        val fits = found.filter { score(it, book) == 3 }
+        return Ranked(found.sortedByDescending { score(it, book) }, fits.singleOrNull())
+    }
+
+    /** Searches Shelfarr for an Audible book: title and author, the title without its subtitle and author, then the title alone, until something is found. */
+    suspend fun find(book: AudibleBook): Ranked {
+        val variants = AudibleMatch.titleVariants(book.title)
+        val title = variants.firstOrNull() ?: book.title
+        val author = book.authors.firstOrNull()
+        val queries = listOfNotNull(author?.let { "$title $it" }, variants.getOrNull(1)?.let { v -> author?.let { "$v $it" } }, title).distinct()
+        var found = emptyList<ShelfarrBook>()
+        for (q in queries) {
+            if (found.isNotEmpty()) break
+            found = search(q)
+        }
+        return ranked(found, book)
+    }
+
+    sealed interface SendResult {
+        data object Sent : SendResult
+        data class Choose(val results: List<ShelfarrBook>) : SendResult
+        data object NotFound : SendResult
+    }
+
+    /** Requests the book only when Shelfarr surely has it (see [ranked]); else the results to choose from. Throws when Shelfarr can't be reached. */
+    suspend fun sendIfExact(book: AudibleBook): SendResult {
+        val found = find(book)
+        found.exact?.let { request(it, book.asin); return SendResult.Sent }
+        return if (found.results.isEmpty()) SendResult.NotFound else SendResult.Choose(found.results)
+    }
+
+    // request when released
+
+    fun onRelease(asin: String): OnRelease? = onRelease.value.firstOrNull { it.asin == asin }
+
+    fun requestOnRelease(book: AudibleBook) {
+        val day = book.releaseDay ?: return
+        if (onRelease(book.asin) != null) return
+        setOnRelease(onRelease.value + OnRelease(book.asin, book.title, book.author, book.thumbUrl, day.toString()))
+    }
+
+    fun cancelOnRelease(asin: String) = setOnRelease(onRelease.value.filter { it.asin != asin })
+
+    /**
+     * The books waiting for release that are out now: requested when Shelfarr surely
+     * has them, else a notification to pick one (it opens the book's Audible page).
+     * One that can't be checked now (Audible or Shelfarr unreachable) waits for the next time.
+     */
+    suspend fun sendReleased() {
+        val today = LocalDate.now()
+        if (sendingReleased || onRelease.value.none { !it.releaseDay.isAfter(today) }) return
+        sendingReleased = true
+        try {
+            // The requests as they are now: "already requested" is read from them.
+            if (runCatching { refresh() }.isFailure) return
+            for (w in onRelease.value.filter { !it.releaseDay.isAfter(today) }) {
+                val book = runCatching { AudibleCatalog.product(w.asin) }.getOrNull() ?: continue
+                val day = book.releaseDay
+                if (day != null && day.isAfter(today)) {
+                    // Moved to a later date: it waits for that.
+                    setOnRelease(onRelease.value.map { if (it.asin == w.asin) it.copy(release = day.toString()) else it })
+                    continue
+                }
+                if (LibraryMatcher.match(book) != null || requestFor(book)?.isFailed == false) {
+                    cancelOnRelease(w.asin)
+                    continue
+                }
+                // (One waiting for a pick isn't searched for again: only the checks above.)
+                if (w.needsPick == true) continue
+                val found = when (runCatching { sendIfExact(book) }.getOrNull() ?: continue) {
+                    SendResult.Sent -> continue
+                    is SendResult.Choose -> true
+                    SendResult.NotFound -> false
+                }
+                if (com.bennybar.kitzi.data.Notifier.readyToRequest(book, found)) cancelOnRelease(w.asin)
+                else setOnRelease(onRelease.value.map { if (it.asin == w.asin) it.copy(needsPick = true) else it })
+            }
+        } finally {
+            sendingReleased = false
+        }
+    }
+
+    /** Starts a real search and download on the server. [asin]: the Audible book it's for. */
+    suspend fun request(book: ShelfarrBook, asin: String? = null) = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("work_id", book.workId); put("book_type", "audiobook"); put("title", book.title); put("external_source", "kitzi")
             book.author?.let { put("author", it) }
@@ -192,7 +394,15 @@ object Shelfarr {
             book.coverUrl?.let { put("cover_url", it) }
         }
         call("/api/v1/requests", method = "POST", body = body)
-        refresh()
+        runCatching { refresh() }
+        val made = _requests.value.filter { it.workId == book.workId }.maxByOrNull { it.id }
+        if (asin != null) {
+            setSent(sent.value + (asin to Sent(made?.id, book.workId, book.title, book.author)))
+            cancelOnRelease(asin)
+        }
+        // Its first status, so the radar sees it change (to "Ready to listen") even
+        // when it's done before the next check.
+        if (made != null) saveStatuses(statuses() + ("${made.id}" to made.status))
     }
 
     /**
@@ -317,20 +527,12 @@ object Shelfarr {
     }
 
     /**
-     * The library's copy of a book known only by title and author. Files are named
-     * many ways ("Revelation Space (Unabridged)", "World War Z: An Oral History…",
-     * the narrator as a second author), so this compares the title's parts and the
-     * first author's surname.
+     * The library's copy of a book known only by title and author: the same title
+     * (a subtitle on one side only allowed) by an author in common, as Audible's
+     * books are matched (see [LibraryMatcher]).
      */
-    fun matching(books: List<Book>, title: String, author: String?): Book? {
-        fun parts(t: String) = java.text.Normalizer.normalize(t.replace(Regex("\\s*\\([^)]*\\)"), "").replace("’", "'"), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}"), "").lowercase().replace(" - ", ":").split(":").map { it.trim() }
-        val wanted = parts(title).firstOrNull() ?: return null
-        val surname = author?.split(",")?.firstOrNull()?.trim()?.split(" ")?.lastOrNull()
-        return books.firstOrNull { b ->
-            (surname == null || b.author?.contains(surname, ignoreCase = true) == true) && wanted in parts(b.title)
-        }
-    }
+    fun matching(books: List<Book>, title: String, author: String?): Book? =
+        LibraryMatcher.match(title, author?.split(",")?.map { it.trim() }.orEmpty(), books)
 }
 
 /**

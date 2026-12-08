@@ -699,7 +699,7 @@ class BooksRepository(
      * own "Lookup" does), and Audible's running time. Null when there are none.
      */
     suspend fun audibleChapters(asin: String): Pair<List<com.bennybar.kitzi.playback.Chapter>, Double?>? = withContext(Dispatchers.IO) {
-        val (code, body) = runCatching { api.getRaw("/api/search/chapters?asin=$asin&region=us") }.getOrNull() ?: return@withContext null
+        val (code, body) = runCatching { api.getRaw("/api/search/chapters?asin=$asin&region=${com.bennybar.kitzi.data.audible.AudibleCatalog.store}") }.getOrNull() ?: return@withContext null
         if (code != 200 || body == null) return@withContext null
         val o = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(body) }.getOrNull().obj() ?: return@withContext null
         val chapters = o["chapters"].arr().orEmpty().mapNotNull { el ->
@@ -746,6 +746,11 @@ class BooksRepository(
     suspend fun saveAsinIfMissing(itemId: String, asin: String): Boolean = withContext(Dispatchers.IO) {
         val item = runCatching { api.item(itemId) }.getOrNull() ?: return@withContext false
         if (!item["media"].obj()?.get("metadata").obj()?.get("asin").str().isNullOrEmpty()) return@withContext false
+        setAsin(itemId, asin)
+    }
+
+    /** Sets the book's ASIN on the server ("" clears it). True when it was saved. */
+    suspend fun setAsin(itemId: String, asin: String): Boolean = withContext(Dispatchers.IO) {
         val body = kotlinx.serialization.json.buildJsonObject {
             put("metadata", kotlinx.serialization.json.buildJsonObject { put("asin", kotlinx.serialization.json.JsonPrimitive(asin)) })
         }.toString()

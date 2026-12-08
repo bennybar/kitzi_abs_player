@@ -20,7 +20,8 @@ import java.io.File
     // be rebuilt from the server for existing rows to be re-parsed.
     // v4: books.asin, and the audible table (each book's Audible match).
     // v5: books.hasCover and books.chapterCount (Library Health).
-    version = 5,
+    // v6: audible.sure (whether the Audible match is certain).
+    version = 6,
     exportSchema = false,
 )
 abstract class KitziDatabase : RoomDatabase() {
@@ -46,6 +47,12 @@ abstract class KitziDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE books ADD COLUMN hasCover INTEGER")
                 db.execSQL("ALTER TABLE books ADD COLUMN chapterCount INTEGER")
+            }
+        }
+
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE audible ADD COLUMN sure INTEGER")
             }
         }
 
@@ -78,7 +85,7 @@ abstract class KitziDatabase : RoomDatabase() {
                     // throws on open — caught in testing — instead of silently wiping
                     // every download.
                     .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2)
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                 open = Open(libraryId, db)
                 return db

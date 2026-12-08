@@ -12,6 +12,7 @@ import com.bennybar.kitzi.MainActivity
 import com.bennybar.kitzi.R
 import com.bennybar.kitzi.data.audible.AudibleBook
 import com.bennybar.kitzi.data.audible.AudibleCatalog
+import com.bennybar.kitzi.data.audible.AudibleMatch
 import com.bennybar.kitzi.data.audible.LibraryMatcher
 import com.bennybar.kitzi.data.db.BookSort
 import com.bennybar.kitzi.data.services.Shelfarr
@@ -94,14 +95,27 @@ object Radar {
         val prefs = Services.prefs
         if (Services.session.baseUrl == null) return
         val now = System.currentTimeMillis() / 1000.0
-        if (prefs.getBoolean(KEY_SHELFARR, false) && (force || now - prefs.getDouble("shelfarr_checked_at", 0.0) > 180)) {
-            prefs.putDouble("shelfarr_checked_at", now)
-            checkShelfarr()
-        }
-        if (prefs.getBoolean(KEY_ON, false)) {
+        suspend fun releases() {
+            if (!prefs.getBoolean(KEY_ON, false)) return
             val last = prefs.getDouble("radar_checked_at", 0.0)
             if (force || now - last > (if (background) 11 else 12) * 3600) checkReleases()
         }
+        // In the background the releases go first: a Shelfarr that can't be reached
+        // (30 s a request) would use up the worker's time.
+        if (background) releases()
+        val shelfarrLast = prefs.getDouble("shelfarr_checked_at", 0.0)
+        if (prefs.getBoolean(KEY_SHELFARR, false) && (force || now - shelfarrLast > 180)) {
+            prefs.putDouble("shelfarr_checked_at", now)
+            checkShelfarr(shelfarrLast)
+        }
+        if (Shelfarr.configured) runCatching { Shelfarr.sendReleased() }
+        if (!background) releases()
+    }
+
+    /** Signed out: the finds, followed narrators and checks were that account's. */
+    fun clear() {
+        _finds.value = emptyList()
+        listOf("radar_finds", "radar_checked_at", "radar_seeded", "radar_language", KEY_NARRATORS).forEach { Services.prefs.remove(it) }
     }
 
     /**
@@ -129,7 +143,7 @@ object Radar {
             // A source couldn't be asked: what it found before is kept this time.
             var incomplete = false
             suspend fun add(b: AudibleBook, reason: String) {
-                if (b.asin in found || !inWindow(b, language, today) || LibraryMatcher.match(b) != null) return
+                if (b.asin in found || !b.isBook || !inWindow(b, language, today) || LibraryMatcher.match(b) != null) return
                 found[b.asin] = RadarFind(b.asin, b.title, b.author, b.thumbUrl, b.releaseDate, reason, now)
             }
 
@@ -162,12 +176,15 @@ object Radar {
                 .filterValues { s -> s.any { it.id in started } }.entries.take(25)
             for ((name, members) in series) {
                 coroutineContext.ensureActive()
-                val (ref, lang) = runCatching { AudibleCatalog.seriesFor(name, members) }.getOrNull() ?: continue
-                val all = runCatching { AudibleCatalog.seriesBooks(ref, lang) }.getOrNull() ?: continue
+                // A series that couldn't be asked keeps what it found before.
+                val (ref, lang) = runCatching { AudibleCatalog.seriesFor(name, members) }.getOrElse { incomplete = true; null } ?: continue
+                val all = runCatching { AudibleCatalog.seriesBooks(ref, lang) }.getOrElse { incomplete = true; null } ?: continue
                 val owned = members.mapNotNull { it.seriesSequence }.maxOrNull() ?: 0.0
+                val seen = HashSet<Double>()
                 for (b in all) {
                     val n = AudibleCatalog.numbers(AudibleCatalog.sequenceLabel(b, ref.asin))
-                    if (n.size != 1 || n[0] <= owned) continue
+                    // One edition per number (the unabridged one comes first).
+                    if (n.size != 1 || n[0] <= owned || !b.isBook || !seen.add(n[0])) continue
                     add(b, "Book ${if (n[0] % 1.0 == 0.0) n[0].toLong() else n[0]} of $name")
                 }
             }
@@ -195,7 +212,7 @@ object Radar {
 
     /** The author's own book: a search also finds books "with" them, and anthologies they have one story in. */
     fun ownBook(b: AudibleBook, author: String): Boolean =
-        b.authors.size <= 3 && b.authors.any { it.equals(author, ignoreCase = true) }
+        b.authors.size <= 3 && b.authors.any { AudibleMatch.sameName(it, author) }
 
     /**
      * This check's [found] books against the [previous] finds. New ones are notified,
@@ -215,12 +232,9 @@ object Radar {
                 fresh += new
                 merged += new
             } else {
-                val foundDay = Instant.ofEpochSecond(old.foundAt.toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
-                if (!old.announcedOut && !old.isUpcoming(today) && old.releaseDay?.isAfter(foundDay) == true) {
-                    val out = old.copy(announcedOut = true)
-                    nowOut += out
-                    merged += out
-                } else merged += old
+                val (again, out) = seenAgain(old, f.releaseDate, today)
+                if (out) nowOut += again
+                merged += again
             }
         }
         if (incomplete) {
@@ -230,18 +244,63 @@ object Radar {
         return if (firstRun) Merge(merged, emptyList(), emptyList()) else Merge(merged, fresh, nowOut)
     }
 
-    /** Shelfarr requests that have arrived since the last check. */
-    suspend fun checkShelfarr() {
+    /**
+     * A known find seen again: with the date Audible has now (a postponed book is
+     * announced again on its new day), and whether it's out now for the first time.
+     */
+    fun seenAgain(old: RadarFind, releaseDate: String?, today: LocalDate): Pair<RadarFind, Boolean> {
+        var f = old
+        if (f.releaseDate != releaseDate) {
+            f = f.copy(releaseDate = releaseDate)
+            if (f.isUpcoming(today)) f = f.copy(announcedOut = false)
+        }
+        val foundDay = Instant.ofEpochSecond(f.foundAt.toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
+        val nowOut = !f.announcedOut && !f.isUpcoming(today) && f.releaseDay?.isAfter(foundDay) == true
+        if (nowOut) f = f.copy(announcedOut = true)
+        return f to nowOut
+    }
+
+    /**
+     * Shelfarr requests that have arrived, or that Shelfarr couldn't get, since the
+     * last check ([since], seconds since 1970; 0: never checked).
+     */
+    suspend fun checkShelfarr(since: Double = Services.prefs.getDouble("shelfarr_checked_at", 0.0)) {
         if (!Shelfarr.configured || runCatching { Shelfarr.refresh() }.isFailure) return
         val prefs = Services.prefs
-        val before = runCatching { json.decodeFromString<Map<String, String>>(prefs.getString("shelfarr_statuses").orEmpty()) }.getOrDefault(emptyMap())
+        val before = Shelfarr.statuses()
+        val told = runCatching { json.decodeFromString<List<String>>(prefs.getString("shelfarr_stuck_told").orEmpty()) }.getOrDefault(emptyList()).toSet()
         val requests = Shelfarr.requests.value
-        val arrived = requests.filter { r -> r.isCompleted && before["${r.id}"].let { it != null && it != r.status } }
-        prefs.putString("shelfarr_statuses", json.encodeToString(requests.associate { "${it.id}" to it.status }))
+        val (arrived, stuck) = shelfarrChanges(requests, before, (since * 1000).toLong(), told)
+        Shelfarr.saveStatuses(requests.associate { "${it.id}" to it.status })
+        // Told once per request, until it arrives (one can go from searching to not found and back for days).
+        val open = requests.filter { !it.isCompleted }.map { "${it.id}" }.toSet()
+        prefs.putString("shelfarr_stuck_told", json.encodeToString((told + stuck.map { "${it.id}" }).intersect(open).toList()))
+        stuck.forEach { Notifier.stuck(it) }
         if (arrived.isEmpty()) return
         // Into the library first, so the notification opens the book itself.
         runCatching { Services.books.refresh(BookSort.ADDED_DESC) }
         arrived.forEach { Notifier.ready(it) }
+    }
+
+    /**
+     * What's news since the statuses seen [before]: completed ones, and ones that
+     * stopped short (once a request: not the ones in [told]). A request not seen
+     * before counts when it was made since the last check ([sinceMs]): it can
+     * finish between two checks.
+     */
+    fun shelfarrChanges(
+        requests: List<ShelfarrRequest>, before: Map<String, String>, sinceMs: Long, told: Set<String> = emptySet(),
+    ): Pair<List<ShelfarrRequest>, List<ShelfarrRequest>> {
+        val arrived = ArrayList<ShelfarrRequest>()
+        val stuck = ArrayList<ShelfarrRequest>()
+        for (r in requests) {
+            val was = before["${r.id}"]
+            val changed = if (was != null) was != r.status else sinceMs > 0 && (r.createdMs ?: 0) > sinceMs
+            if (!changed) continue
+            if (r.isCompleted) arrived += r
+            else if (r.isStuck && was !in ShelfarrRequest.STUCK && "${r.id}" !in told) stuck += r
+        }
+        return arrived to stuck
     }
 }
 
@@ -251,6 +310,7 @@ object Notifier {
     const val EXTRA_ASIN = "asin"
     const val EXTRA_TITLE = "title"
     const val EXTRA_AUTHOR = "author"
+    const val EXTRA_ID = "id"
     private const val RELEASES_CHANNEL = "com.bennybar.kitzi.channel.releases"
     private const val SHELFARR_CHANNEL = "com.bennybar.kitzi.channel.shelfarr"
 
@@ -281,15 +341,33 @@ object Notifier {
         }
     }
 
+    /**
+     * A book waiting for release is out, but Shelfarr has no result that surely is
+     * it ([found]: it has some to pick from). False when notifications aren't allowed.
+     */
+    fun readyToRequest(b: AudibleBook, found: Boolean): Boolean =
+        post("onrelease-${b.asin}", SHELFARR_CHANNEL, "Ready to request ${b.title}",
+            if (found) "It's out. Pick the right book to request on Shelfarr." else "It's out, but Shelfarr didn't find it yet. Try again from its page.",
+            EXTRA_OPEN to "audible", EXTRA_ASIN to b.asin)
+
+    fun stuck(r: ShelfarrRequest) {
+        post("shelfarr-stuck-${r.id}", SHELFARR_CHANNEL, "Shelfarr couldn't get ${r.title}", r.issue ?: r.statusLabel,
+            EXTRA_OPEN to "shelfarr", EXTRA_ID to "${r.id}")
+    }
+
     fun ready(r: ShelfarrRequest) {
         post("shelfarr-${r.id}", SHELFARR_CHANNEL, "Ready to listen", listOfNotNull(r.title, r.author).joinToString(" · "),
             EXTRA_OPEN to "book", EXTRA_TITLE to r.title, EXTRA_AUTHOR to r.author)
     }
 
-    private fun post(tag: String, channel: String, title: String, body: String, vararg extras: Pair<String, String?>) {
+    /** False when it couldn't be shown (notifications not allowed). */
+    private fun post(tag: String, channel: String, title: String, body: String, vararg extras: Pair<String, String?>): Boolean {
+        if (!::context.isInitialized) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
+        ) return false
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return false
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .apply { extras.forEach { (k, v) -> putExtra(k, v) } }
@@ -301,6 +379,7 @@ object Notifier {
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, tag.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(tag, 0, notification)
+        nm.notify(tag, 0, notification)
+        return true
     }
 }

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -131,7 +132,7 @@ fun SeriesSweepScreen(onBack: () -> Unit, onOpenLog: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(icon = Icons.Default.Sync, title = "Sweep Series", onBack = onBack, trailing = {
-            if (log.isNotEmpty()) IconButton(onClick = onOpenLog) { Icon(Icons.Default.History, "Log") }
+            if (log.isNotEmpty()) IconButton(onClick = onOpenLog) { Icon(Icons.Default.History, "Changes Log") }
         })
         Box(Modifier.weight(1f)) {
             val summary = phase == Phase.Review && step == Step.Summary
@@ -319,6 +320,19 @@ private fun GroupCard(group: SeriesSweep.Group, answered: () -> Unit) {
             Side("Yours", yours, strike = group.kind != Kind.ADD && group.answer == true, muted = group.kind == Kind.ADD)
             Icon(Icons.Default.ArrowDownward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp).size(16.dp))
             Side("Audible", theirs, strike = false, muted = false, accent = true)
+        }
+        // Matched to Audible by a title search that wasn't sure: Audible's series may be another book's.
+        val unsure = group.items.filter { it.unsure }
+        if (unsure.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Default.Warning, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                Text(
+                    if (unsure.size == group.items.size && unsure.size == 1) "Matched to Audible by title only: check it's the same book."
+                    else "${unsure.joinToString(", ") { it.book.title }}: matched to Audible by title only. Check they're the same books.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
         }
         // The books, each with its own change.
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -521,7 +535,7 @@ private fun Card(modifier: Modifier = Modifier, spacing: Int = 0, content: @Comp
     }
 }
 
-/** Every series change the sweep (or its Undo) made, a sweep at a time. */
+/** Every change the sweep, a book's series update or Library Health made (and their Undo), a run at a time. */
 @Composable
 fun SeriesLogScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -535,7 +549,7 @@ fun SeriesLogScreen(onBack: () -> Unit) {
     val sessions = remember(log) { log.asReversed().groupBy { it.sweep }.toList() }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(icon = Icons.Default.History, title = "Series Log", onBack = onBack, trailing = {
+        ScreenHeader(icon = Icons.Default.History, title = "Changes Log", onBack = onBack, trailing = {
             IconButton(onClick = {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, SeriesSweep.log.text)
                 context.startActivity(Intent.createChooser(send, null))
@@ -571,7 +585,16 @@ fun SeriesLogScreen(onBack: () -> Unit) {
                             )
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(e.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (e.asin != null) {
+                                    // An Audible match saved to the book.
+                                    Text(
+                                        "Audible match: ${e.match ?: e.asin}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (e.undone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                        textDecoration = if (e.undone) TextDecoration.LineThrough else null,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         if (e.before.isEmpty()) "No series" else e.before.joinToString(", ") { it.label },
                                         style = MaterialTheme.typography.bodySmall,

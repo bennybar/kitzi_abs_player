@@ -54,7 +54,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -395,8 +400,19 @@ fun AudibleBookScreen(asin: String, onBack: () -> Unit) {
                     Text("Open in Your Library", modifier = Modifier.padding(start = 8.dp))
                 }
             }
+            book.sampleUrl?.let { url ->
+                val sample by SamplePlayer.playing.collectAsState()
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val on = sample == book.asin
+                OutlinedButton(onClick = { SamplePlayer.toggle(context, book.asin, url) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(if (on) Icons.Default.Stop else Icons.Default.PlayArrow, null)
+                    Text(if (on) "Stop Sample" else "Play Sample", modifier = Modifier.padding(start = 8.dp))
+                }
+                // Leaving the page stops it (the book resumes if it was playing).
+                DisposableEffect(book.asin) { onDispose { if (SamplePlayer.playing.value == book.asin) SamplePlayer.stop() } }
+            }
             // Already in the library: nothing to send.
-            if (mine == null) com.bennybar.kitzi.ui.services.SendToShelfarr(book.title, book.authors.firstOrNull())
+            if (mine == null) com.bennybar.kitzi.ui.services.SendToShelfarr(book)
             if (book.performanceStars != null || book.storyStars != null) {
                 Card {
                     Text("Ratings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

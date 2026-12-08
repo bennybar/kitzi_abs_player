@@ -8,6 +8,14 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.bennybar.kitzi.data.services.Shelfarr
+import com.bennybar.kitzi.ui.services.ShelfarrMenuItems
+import com.bennybar.kitzi.ui.services.shelfarrState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +80,8 @@ class KitziNav(
     val openNarrator: (String) -> Unit = {},
     /** A series' page by name; [ref]/[language] for a series the server doesn't have (Audible's). */
     val openSeries: (name: String, ref: AudibleBook.SeriesRef?, language: String?) -> Unit = { _, _, _ -> },
+    /** A Shelfarr request's page, by its id. */
+    val openShelfarrRequest: (Int) -> Unit = {},
 )
 
 val LocalKitziNav = compositionLocalOf { KitziNav({}, {}, {}, {}, {}) }
@@ -183,10 +193,15 @@ fun AudibleRow(
     rank: Int? = null,
     onClick: () -> Unit,
 ) {
+    // Long press: request it on Shelfarr (when set up and not in the library).
+    var menu by remember { mutableStateOf(false) }
     Row(
-        modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = if (!inLibrary && Shelfarr.configured) ({ menu = true }) else null)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) { ShelfarrMenuItems(book) { menu = false } }
         rank?.let {
             Text(
                 "$it",
@@ -210,6 +225,9 @@ fun AudibleRow(
                     Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 if (inLibrary) InLibraryBadge()
+            }
+            if (!inLibrary) shelfarrState(book)?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
             }
             note?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
@@ -264,8 +282,21 @@ fun AudibleCarousel(books: List<AudibleBook>, inLibrary: Set<String>, onOpen: (A
         val textAlpha = if (info.maxSize > info.minSize) {
             ((info.size - info.minSize) / (info.maxSize - info.minSize) * 1.6f - 0.6f).coerceIn(0f, 1f)
         } else 1f
-        Box(Modifier.fillMaxSize().maskClip(MaterialTheme.shapes.extraLarge).clickable { onOpen(book) }) {
+        val mine = book.asin in inLibrary
+        var menu by remember { mutableStateOf(false) }
+        Box(
+            Modifier.fillMaxSize().maskClip(MaterialTheme.shapes.extraLarge)
+                .combinedClickable(onClick = { onOpen(book) }, onLongClick = if (!mine && Shelfarr.configured) ({ menu = true }) else null),
+        ) {
             AudibleImage(book.coverUrl, Modifier.fillMaxSize())
+            if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) { ShelfarrMenuItems(book) { menu = false } }
+            if (!mine) shelfarrState(book)?.let {
+                Text(
+                    it, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp).graphicsLayer { alpha = textAlpha }
+                        .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
             Column(
                 Modifier
                     .align(Alignment.BottomStart)

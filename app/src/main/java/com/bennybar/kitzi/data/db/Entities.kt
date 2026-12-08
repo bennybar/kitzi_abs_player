@@ -66,6 +66,8 @@ data class AudibleEntity(
     val count: Int,
     val at: Long,
     val language: String?,
+    /** A sure match (the server's ASIN, or a title search's strict match). Null (saved before this was kept): not sure. */
+    val sure: Boolean? = null,
 )
 
 /**
