@@ -363,8 +363,10 @@ final class Countly: NSObject {
             "tz": String(TimeZone.current.secondsFromGMT(for: now) / 60),
             "sdk_name": Self.sdkName,
             "sdk_version": Self.appVersion,
-            // Empty: Countly doesn't look the IP up.
-            "location": "",
+            // Countly geolocates this instead of the connection's IP, finds
+            // nothing, and keeps country_code. (An empty `location` would
+            // mark the country Unknown too.)
+            "ip_address": "0.0.0.0",
         ]
         if let c = Locale.current.region?.identifier { p["country_code"] = c }
         return p
