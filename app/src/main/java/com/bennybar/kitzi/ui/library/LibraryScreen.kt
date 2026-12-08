@@ -205,6 +205,7 @@ fun LibraryScreen(
                 icon = Icons.Default.Headphones,
                 label = "Audiobooks",
                 selected = true,
+                widestLabel = "Audiobooks",
                 modifier = Modifier.weight(1f),
                 onClick = {},
             )
@@ -212,6 +213,7 @@ fun LibraryScreen(
                 icon = Icons.Default.AutoStories,
                 label = "Series",
                 selected = false,
+                widestLabel = "Audiobooks",
                 modifier = Modifier.weight(1f),
                 onClick = onOpenSeries,
             )

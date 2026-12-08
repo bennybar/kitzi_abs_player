@@ -36,8 +36,8 @@ android {
 
         // The Flutter app ships as 1.6.281+281. Play requires a strictly higher
         // versionCode for the Kotlin build to install as an update over it.
-        versionCode = 414
-        versionName = "2.0.414"
+        versionCode = 415
+        versionName = "2.0.415"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

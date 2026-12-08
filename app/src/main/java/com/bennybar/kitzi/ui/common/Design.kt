@@ -164,6 +164,8 @@ fun SegmentedPill(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    /** The longest label of the pills shown together: all keep or drop their icons alike. */
+    widestLabel: String = label,
     onClick: () -> Unit,
 ) {
     val style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -185,7 +187,8 @@ fun SegmentedPill(
         // before). Without the icon it still may not fit: then it shrinks a little
         // (not below 12 sp; past that it ends in "…").
         val labelWidth = with(density) { measurer.measure(label, style).size.width.toDp() }
-        val showIcon = labelWidth + 30.dp <= maxWidth
+        val widest = with(density) { measurer.measure(widestLabel, style).size.width.toDp() }.coerceAtLeast(labelWidth)
+        val showIcon = widest + 30.dp <= maxWidth
         val fit = if (showIcon || labelWidth <= maxWidth) 1f else maxWidth / labelWidth
         val fontSize = (style.fontSize.value * fit).coerceAtLeast(12f).sp
         Row(verticalAlignment = Alignment.CenterVertically) {
