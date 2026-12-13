@@ -9,8 +9,9 @@ final class HealthChecks {
 }
 
 /// What the library's books are missing (a cover, a description, the narrator,
-/// an Audible match, chapters), each with a fix from Audible: the server's Quick
-/// Match (fills only what's missing), the Audible match, or Audible's chapters.
+/// a year, a publisher, an Audible match, chapters), each with a fix from Audible:
+/// what's missing from Audible's catalog (the server's Quick Match for a book not
+/// surely matched), the Audible match, or Audible's chapters.
 /// Series have their own screen (Sweep Series with Audible).
 struct LibraryHealthView: View {
     enum Issue: String, CaseIterable, Identifiable {
@@ -39,7 +40,7 @@ struct LibraryHealthView: View {
         var explain: String {
             switch self {
             case .cover, .description, .narrator, .year, .publisher:
-                "Fill from Audible asks your server to fill in what's missing (the subtitle and language too). What the book already has is kept."
+                "Fill from Audible fills in what the book is missing (cover, description, narrator, year, publisher) from Audible. What it already has is kept."
             case .asin: "Finds the book on Audible and saves the match to your server when the title, author and length agree, so ratings, reviews and series work directly. Close matches are listed to check. Each is in the log, with Undo."
             case .chapters: "Long books with one chapter or none. Shows Audible's chapters to compare before you apply them."
             }
@@ -191,7 +192,7 @@ struct LibraryHealthView: View {
         } message: { issue in
             switch issue {
             case .asin: Text("Each book is looked up on Audible. The match is saved to your server when the title, author and length agree; close matches are listed to check. You can stop it as it goes.")
-            default: Text("Your server fills in what each book is missing from Audible. What they already have is kept. You can stop it as it goes.")
+            default: Text("Each book gets what it is missing from Audible. What it already has is kept. You can stop it as it goes.")
             }
         }
     }
@@ -320,7 +321,7 @@ struct LibraryHealthView: View {
                 _ = await AudibleRating.shared.asin(for: b)
                 asin = AudibleRating.shared.sureAsin(b.id)
             }
-            if let asin, issue == .year || issue == .publisher {
+            if let asin {
                 why = await fillDetails(b, asin: asin)
             } else {
                 why = await API.shared.quickMatch(b.id, title: b.title, author: b.authors.first ?? b.author, asin: asin, store: AppSettings.shared.audibleStore)
@@ -410,24 +411,38 @@ struct LibraryHealthView: View {
                     tried < list.count ? "stopped" : nil].compactMap { $0 }.joined(separator: " · "))
     }
 
-    /// The year and publisher, where the book has none, from Audible's catalog.
-    /// The server's Quick Match reads Audible through Audnexus, which lacks many
-    /// books (its lookup ends in a 404 and nothing is filled). Nil, or why it couldn't.
+    /// What the book is missing (cover, description, narrators, year, publisher),
+    /// from Audible's catalog; what it has is kept. The server's Quick Match reads
+    /// Audible through Audnexus, which lacks many books (its lookup ends in a 404
+    /// and nothing is filled). Nil, or why it couldn't.
     private func fillDetails(_ b: Book, asin: String) async -> String? {
-        guard let u = URL(string: "\(AudibleCatalog.base)/products/\(asin)?response_groups=product_attrs,contributors"),
+        // Audible leaves the summary out unless the extended attributes are asked for too.
+        guard let u = URL(string: "\(AudibleCatalog.base)/products/\(asin)?response_groups=product_attrs,contributors,product_desc,product_extended_attrs,media&image_sizes=2400"),
               let p = (try? await AudibleCatalog.get(u, ttl: 86400))?.obj("product") else { return "Couldn't reach Audible." }
         var meta: JSON = [:]
+        if (b.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let d = p.str("publisher_summary") { meta["description"] = d }
+        let narrators = p.objs("narrators").compactMap { $0.str("name") }
+        if b.narrators.isEmpty, !narrators.isEmpty { meta["narrators"] = narrators }
         if b.publishYear == nil, let y = p.str("release_date")?.prefix(4), Int(y) != nil { meta["publishedYear"] = String(y) }
         if (b.publisher ?? "").trimmingCharacters(in: .whitespaces).isEmpty, let pub = p.str("publisher_name") { meta["publisher"] = pub }
-        if meta.isEmpty { return "Audible has no year or publisher for \(b.title)." }
-        guard let (code, _) = try? await API.shared.send("/api/items/\(b.id)/media", method: "PATCH", body: ["metadata": meta]) else {
-            return "Couldn't reach the server."
+        let cover = b.hasCover == false ? p.obj("product_images")?.str("2400") : nil
+        if meta.isEmpty && cover == nil { return "Audible has nothing to add for \(b.title)." }
+        func failed(_ code: Int?) -> String? {
+            switch code {
+            case .some(200..<300): return nil
+            case .some(403): return "Your account isn't allowed to edit books on this server."
+            case .some(let c): return "The server didn't take it (\(c))."
+            case nil: return "Couldn't reach the server."
+            }
         }
-        switch code {
-        case 200..<300: return nil
-        case 403: return "Your account isn't allowed to edit books on this server."
-        default: return "The server didn't take it (\(code))."
+        if !meta.isEmpty, let why = failed((try? await API.shared.send("/api/items/\(b.id)/media", method: "PATCH", body: ["metadata": meta]))?.0) {
+            return why
         }
+        // The server fetches the picture itself.
+        if let cover, let why = failed((try? await API.shared.send("/api/items/\(b.id)/cover", method: "POST", body: ["url": cover]))?.0) {
+            return why
+        }
+        return nil
     }
 
     private func fixAll(_ issue: Issue) async {
