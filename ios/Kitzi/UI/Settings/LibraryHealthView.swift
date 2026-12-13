@@ -320,7 +320,11 @@ struct LibraryHealthView: View {
                 _ = await AudibleRating.shared.asin(for: b)
                 asin = AudibleRating.shared.sureAsin(b.id)
             }
-            why = await API.shared.quickMatch(b.id, title: b.title, author: b.authors.first ?? b.author, asin: asin, store: AppSettings.shared.audibleStore)
+            if let asin, issue == .year || issue == .publisher {
+                why = await fillDetails(b, asin: asin)
+            } else {
+                why = await API.shared.quickMatch(b.id, title: b.title, author: b.authors.first ?? b.author, asin: asin, store: AppSettings.shared.audibleStore)
+            }
         }
         if let why {
             if !quiet { Haptics.failure(); Toast.show(why) }
@@ -404,6 +408,26 @@ struct LibraryHealthView: View {
         Haptics.success()
         Toast.show(["Filled \(tried - failed) of \(list.count)", failed > 0 ? "\(failed) not found" : nil,
                     tried < list.count ? "stopped" : nil].compactMap { $0 }.joined(separator: " · "))
+    }
+
+    /// The year and publisher, where the book has none, from Audible's catalog.
+    /// The server's Quick Match reads Audible through Audnexus, which lacks many
+    /// books (its lookup ends in a 404 and nothing is filled). Nil, or why it couldn't.
+    private func fillDetails(_ b: Book, asin: String) async -> String? {
+        guard let u = URL(string: "\(AudibleCatalog.base)/products/\(asin)?response_groups=product_attrs,contributors"),
+              let p = (try? await AudibleCatalog.get(u, ttl: 86400))?.obj("product") else { return "Couldn't reach Audible." }
+        var meta: JSON = [:]
+        if b.publishYear == nil, let y = p.str("release_date")?.prefix(4), Int(y) != nil { meta["publishedYear"] = String(y) }
+        if (b.publisher ?? "").trimmingCharacters(in: .whitespaces).isEmpty, let pub = p.str("publisher_name") { meta["publisher"] = pub }
+        if meta.isEmpty { return "Audible has no year or publisher for \(b.title)." }
+        guard let (code, _) = try? await API.shared.send("/api/items/\(b.id)/media", method: "PATCH", body: ["metadata": meta]) else {
+            return "Couldn't reach the server."
+        }
+        switch code {
+        case 200..<300: return nil
+        case 403: return "Your account isn't allowed to edit books on this server."
+        default: return "The server didn't take it (\(code))."
+        }
     }
 
     private func fixAll(_ issue: Issue) async {
