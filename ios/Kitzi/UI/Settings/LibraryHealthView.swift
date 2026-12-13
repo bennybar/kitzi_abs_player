@@ -15,6 +15,7 @@ final class HealthChecks {
 struct LibraryHealthView: View {
     enum Issue: String, CaseIterable, Identifiable {
         case cover = "No Cover", description = "No Description", narrator = "No Narrator",
+             year = "No Year", publisher = "No Publisher",
              asin = "Not Matched to Audible", chapters = "No Chapters"
         var id: String { rawValue }
         var icon: String {
@@ -22,6 +23,8 @@ struct LibraryHealthView: View {
             case .cover: "photo"
             case .description: "text.alignleft"
             case .narrator: "mic"
+            case .year: "calendar"
+            case .publisher: "building.2"
             case .asin: "link"
             case .chapters: "list.bullet"
             }
@@ -35,8 +38,8 @@ struct LibraryHealthView: View {
         }
         var explain: String {
             switch self {
-            case .cover, .description, .narrator:
-                "Fill from Audible asks your server to fill in what's missing. What the book already has is kept."
+            case .cover, .description, .narrator, .year, .publisher:
+                "Fill from Audible asks your server to fill in what's missing (the subtitle and language too). What the book already has is kept."
             case .asin: "Finds the book on Audible and saves the match to your server when the title, author and length agree, so ratings, reviews and series work directly. Close matches are listed to check. Each is in the log, with Undo."
             case .chapters: "Long books with one chapter or none. Shows Audible's chapters to compare before you apply them."
             }
@@ -47,6 +50,8 @@ struct LibraryHealthView: View {
             case .cover: b.hasCover == false
             case .description: (b.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .narrator: b.narrators.isEmpty
+            case .year: b.publishYear == nil
+            case .publisher: (b.publisher ?? "").trimmingCharacters(in: .whitespaces).isEmpty
             case .asin: b.asin == nil
             case .chapters: (b.chapterCount ?? 2) <= 1 && (b.durationSec ?? 0) > 2 * 3600
             }
@@ -64,12 +69,19 @@ struct LibraryHealthView: View {
     @State private var stopAll = false
     /// Sections showing every book, not the first 50.
     @State private var expanded: Set<Issue> = []
+    @State private var expandedAuthors = false
     /// Books whose Audible match is close but not sure: saved only when confirmed.
     @State private var checks = HealthChecks.shared
 
     /// The books with each issue: worked out when the library changes, not on
     /// every redraw (a Fix All redraws twice per book).
     @State private var found: [(Issue, [Book])] = []
+    /// Authors the server has no photo for, and those filled (or being filled) here.
+    @State private var noPhoto: [Author] = []
+    @State private var authorsWorking: Set<String> = []
+    @State private var authorsDone: Set<String> = []
+    @State private var confirmAuthors = false
+    @State private var fillingAuthors = false
     /// How many books' series differ from Audible's (nil while checking): the sweep's badge.
     @State private var seriesDiffer: Int?
 
@@ -92,9 +104,10 @@ struct LibraryHealthView: View {
             } footer: {
                 Text("The whole library at once: every difference asked a series at a time, with a log you can undo from.")
             }
-            if groups.allSatisfy({ $0.1.isEmpty }), checks.toCheck.isEmpty {
+            let authors = noPhoto.filter { !authorsDone.contains($0.name) }
+            if groups.allSatisfy({ $0.1.isEmpty }), checks.toCheck.isEmpty, authors.isEmpty {
                 ContentUnavailableView("All in order", systemImage: "checkmark.seal",
-                                       description: Text("Every book has a cover, a description, its narrator, an Audible match and chapters."))
+                                       description: Text("Every book has a cover, a description, its narrator, a year, a publisher, an Audible match and chapters, and every author a photo."))
                     .listRowBackground(Color.clear)
             }
             if !checks.toCheck.isEmpty {
@@ -121,16 +134,44 @@ struct LibraryHealthView: View {
                                 .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(stopAll)
                         } else if issue != .chapters, books.count > 1 {
                             Button("Fix All") { confirmAll = issue }
-                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil)
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil || fillingAuthors)
                         }
                     }
                 } footer: {
                     Text(issue.explain)
                 }
             }
+            if !authors.isEmpty {
+                Section {
+                    ForEach(expandedAuthors ? authors : Array(authors.prefix(50)), id: \.name) { a in authorRow(a) }
+                    if authors.count > 50, !expandedAuthors {
+                        Button("Show All \(authors.count)") { withAnimation(.kitzi) { expandedAuthors = true } }
+                    }
+                } header: {
+                    HStack {
+                        Label("Authors Without a Photo · \(authors.count)", systemImage: "person.crop.circle")
+                        Spacer()
+                        if fillingAuthors {
+                            Button(stopAll ? "Stopping…" : "Stop", role: .destructive) { stopAll = true }
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(stopAll)
+                        } else if authors.count > 1 {
+                            Button("Fix All") { confirmAuthors = true }
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil)
+                        }
+                    }
+                } footer: {
+                    Text("Fill from Audible asks your server for the author's photo and bio. Kitzi finds the author on Audible through one of their books, so it's the right person; by name when none of their books is matched.")
+                }
+            }
         }
         .kitziBackground(grouped: true)
         .navigationTitle("Library Health")
+        .task(id: library.booksVersion) { await loadAuthors() }
+        .confirmationDialog("Fill all of them from Audible?", isPresented: $confirmAuthors, titleVisibility: .visible) {
+            Button("Fill \(noPhoto.filter { !authorsDone.contains($0.name) }.count) Authors") { Task { await fillAllAuthors() } }
+        } message: {
+            Text("Your server fills in each author's photo and bio from Audible. You can stop it as it goes.")
+        }
         .animation(.kitzi, value: done)
         .onChange(of: library.booksVersion, initial: true) { _, _ in
             found = Issue.allCases.map { i in (i, library.books.filter { i.applies($0) }) }
@@ -281,6 +322,81 @@ struct LibraryHealthView: View {
             if !quiet { Haptics.success() }
         }
         return why
+    }
+
+    private func authorRow(_ a: Author) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.crop.circle.fill").font(.system(size: 38)).foregroundStyle(.secondary)
+            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(a.bookCount == 1 ? "1 book" : "\(a.bookCount) books").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if authorsWorking.contains(a.name) {
+                    ProgressView().transition(.opacity)
+                } else {
+                    Button("Fill from Audible") { Task { await fillAuthor(a) } }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.glass).controlSize(.small)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func loadAuthors() async {
+        let all = await library.authors()
+        if !Task.isCancelled { noPhoto = all.filter { $0.id != nil && $0.imageURL == nil } }
+    }
+
+    /// The author's Audible id, from one of their books matched to Audible.
+    private func audibleId(_ name: String) async -> String? {
+        let want = AudibleRating.norm(name)
+        for b in library.booksByAuthor(name).prefix(3) {
+            guard let asin = b.asin ?? AudibleRating.shared.knownAsin(b.id),
+                  let u = URL(string: "\(AudibleCatalog.base)/products/\(asin)?response_groups=contributors"),
+                  let root = try? await AudibleCatalog.get(u, ttl: 86400) else { continue }
+            if let id = root.obj("product")?.objs("authors").first(where: { $0.str("name").map(AudibleRating.norm) == want })?.str("asin") {
+                return id
+            }
+        }
+        return nil
+    }
+
+    /// Nil, or why it couldn't.
+    @discardableResult
+    private func fillAuthor(_ a: Author, quiet: Bool = false) async -> String? {
+        guard let id = a.id else { return nil }
+        authorsWorking.insert(a.name)
+        defer { authorsWorking.remove(a.name) }
+        let why = await API.shared.matchAuthor(id, name: a.name, asin: await audibleId(a.name), region: AppSettings.shared.audibleStore)
+        if let why {
+            if !quiet { Haptics.failure(); Toast.show(why) }
+        } else {
+            withAnimation(.kitzi) { _ = authorsDone.insert(a.name) }
+            if !quiet { Haptics.success() }
+        }
+        return why
+    }
+
+    private func fillAllAuthors() async {
+        let list = noPhoto.filter { !authorsDone.contains($0.name) }
+        var tried = 0, failed = 0
+        fillingAuthors = true
+        stopAll = false
+        await BackgroundWork.run("Fixing library", "Author photos from Audible · \(list.count) authors") { work in
+            for a in list where !stopAll && !work.expired {
+                work.update(tried, of: list.count, "Author photos from Audible · \(tried + 1) of \(list.count)")
+                tried += 1
+                if await fillAuthor(a, quiet: true) != nil { failed += 1 }
+            }
+        }
+        fillingAuthors = false
+        Haptics.success()
+        Toast.show(["Filled \(tried - failed) of \(list.count)", failed > 0 ? "\(failed) not found" : nil,
+                    tried < list.count ? "stopped" : nil].compactMap { $0 }.joined(separator: " · "))
     }
 
     private func fixAll(_ issue: Issue) async {

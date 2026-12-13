@@ -377,6 +377,22 @@ final class API {
         }
     }
 
+    /// Asks the server to fill an author's photo and bio from Audible (by the
+    /// author's Audible id when known, else by name). Nil, or why it couldn't.
+    func matchAuthor(_ id: String, name: String, asin: String?, region: String) async -> String? {
+        var body: JSON = ["q": name, "region": region]
+        if let asin { body["asin"] = asin }
+        guard let (code, _) = try? await send("/api/authors/\(id)/match", method: "POST", body: body) else {
+            return "Couldn't reach the server."
+        }
+        switch code {
+        case 200..<300: return nil
+        case 403: return "Your account isn't allowed to edit authors on this server."
+        case 404: return "Audible doesn't have \(name)."
+        default: return "The server couldn't match \(name) (\(code))."
+        }
+    }
+
     /// True when the server answered (closed, or it no longer has the session).
     @discardableResult
     func closeSession(_ id: String) async -> Bool {
