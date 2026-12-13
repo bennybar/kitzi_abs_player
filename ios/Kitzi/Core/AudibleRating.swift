@@ -72,6 +72,8 @@ final class AudibleRating {
 
     /// The book's Audible ASIN as already known (no lookup).
     func knownAsin(_ id: String) -> String? { saved(id).flatMap { $0.asin.isEmpty ? nil : $0.asin } }
+    /// The book's Audible id when Kitzi matched it surely (title, author and length agree).
+    func sureAsin(_ id: String) -> String? { saved(id).flatMap { $0.sure == true && !$0.asin.isEmpty ? $0.asin : nil } }
 
     /// Matched by a title search that wasn't sure (no server ASIN): its Audible book
     /// may be another one with a similar title.

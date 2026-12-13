@@ -313,7 +313,14 @@ struct LibraryHealthView: View {
                 why = "Couldn't reach Audible."
             }
         default:
-            why = await API.shared.quickMatch(b.id, title: b.title, author: b.authors.first ?? b.author, asin: b.asin)
+            // The server finds the book by title, which some titles defeat ("The 7 1/2
+            // Deaths…"): it's given Kitzi's own Audible match when that's sure.
+            var asin = b.asin
+            if asin == nil {
+                _ = await AudibleRating.shared.asin(for: b)
+                asin = AudibleRating.shared.sureAsin(b.id)
+            }
+            why = await API.shared.quickMatch(b.id, title: b.title, author: b.authors.first ?? b.author, asin: asin, store: AppSettings.shared.audibleStore)
         }
         if let why {
             if !quiet { Haptics.failure(); Toast.show(why) }

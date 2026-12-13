@@ -360,8 +360,9 @@ final class API {
     /// The server's own "Quick Match" from Audible: fills what the book is missing
     /// (cover, description, narrators, series…) and keeps what it already has.
     /// Nil, or why it couldn't.
-    func quickMatch(_ itemId: String, title: String, author: String?, asin: String?) async -> String? {
-        var body: JSON = ["provider": "audible", "title": title, "overrideCover": false, "overrideDetails": false]
+    /// [store]: Kitzi's Audible store ("us", "uk", …), as the server names it ("audible", "audible.uk", …).
+    func quickMatch(_ itemId: String, title: String, author: String?, asin: String?, store: String) async -> String? {
+        var body: JSON = ["provider": store == "us" ? "audible" : "audible.\(store)", "title": title, "overrideCover": false, "overrideDetails": false]
         if let author { body["author"] = author }
         if let asin { body["asin"] = asin }
         guard let (code, data) = try? await send("/api/items/\(itemId)/match", method: "POST", body: body) else {
