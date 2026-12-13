@@ -78,6 +78,13 @@ final class ImageLoader {
         best.removeAll()
     }
 
+    /// Drops a copy kept of [url] (a downloaded book's cover file, rewritten in place).
+    func forget(_ url: URL) {
+        memory.removeObject(forKey: url.absoluteString as NSString)
+        best[Self.family(url)] = nil
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.hash(url.absoluteString)))
+    }
+
     var diskBytes: Int64 {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }

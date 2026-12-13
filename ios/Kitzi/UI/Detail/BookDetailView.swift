@@ -44,6 +44,7 @@ struct BookDetailView: View {
     @State private var descriptionExpanded = false
     @State private var showMoreInfo = false
     @State private var cropping = false
+    @State private var audibleCover = false
     @State private var chapters: [Chapter] = []
     @State private var showChapters = false
     @State private var showAudibleChapters = false
@@ -131,6 +132,7 @@ struct BookDetailView: View {
             }
         }
         .sheet(isPresented: $cropping) { CoverCropSheet(book: b) }
+        .sheet(isPresented: $audibleCover) { AudibleCoverSheet(book: b) }
         .modifier(SeriesConfirm(change: $seriesChange) { Task { await saveSeries() } })
         .toolbar {
             let achew = settings.achewEnabled && Achew.shared.configured
@@ -151,6 +153,7 @@ struct BookDetailView: View {
                         Button { showAudibleChapters = true } label: { Label("Chapters from Audible", systemImage: "list.bullet.rectangle") }
                         Button { Task { await checkSeries() } } label: { Label("Update Series from Audible", systemImage: "books.vertical") }
                         Button { cropping = true } label: { Label("Adjust Cover", systemImage: "crop") }
+                        Button { audibleCover = true } label: { Label("Cover from Audible", systemImage: "photo.badge.arrow.down") }
                         if achew {
                             Button { Task { await fixChapters() } } label: { Label("Fix Chapters in Achew", systemImage: "wand.and.stars") }
                         }

@@ -122,3 +122,101 @@ struct CoverCropSheet: View {
         crop.y = min(max(crop.y, -maxY), maxY)
     }
 }
+
+/// Audible's cover for a book, full size, next to the one it has; Use saves it
+/// to the server as the book's cover (the server fetches it from Audible).
+struct AudibleCoverSheet: View {
+    let book: Book
+    @Environment(\.dismiss) private var dismiss
+    @State private var url: URL?
+    @State private var looked = false
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                if url == nil && looked {
+                    ContentUnavailableView("No Cover on Audible", systemImage: "photo",
+                                           description: Text("Audible doesn't have \(book.title), or Kitzi couldn't match it."))
+                } else {
+                    HStack(alignment: .top, spacing: 16) {
+                        cover("Now") { CoverImage(book: book) }
+                        cover("Audible") {
+                            if let url { AudibleImage(url: url) } else { ProgressView() }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    Text("Replaces the book's cover on your server, for every app and device. An adjusted crop is reset.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).padding(.horizontal, 24)
+                }
+                Spacer()
+            }
+            .padding(.top, 24)
+            .navigationTitle("Cover from Audible")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button("Use") { Task { await save() } }.disabled(url == nil)
+                    }
+                }
+            }
+        }
+        .task {
+            if let asin = await AudibleRating.shared.asin(for: book),
+               let req = URL(string: "\(AudibleCatalog.base)/products/\(asin)?image_sizes=2400&response_groups=media"),
+               let root = try? await AudibleCatalog.get(req, ttl: 86400) {
+                url = root.obj("product")?.obj("product_images")?.str("2400").flatMap(URL.init(string:))
+            }
+            looked = true
+        }
+    }
+
+    private func cover(_ label: String, @ViewBuilder _ image: () -> some View) -> some View {
+        VStack(spacing: 8) {
+            image()
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func save() async {
+        guard let url else { return }
+        saving = true
+        defer { saving = false }
+        let code = (try? await API.shared.send("/api/items/\(book.id)/cover", method: "POST", body: ["url": url.absoluteString]))?.0
+        switch code {
+        case .some(200..<300):
+            // The crop was for the old picture.
+            CoverCrops.shared.set(book.id, nil)
+            // A downloaded copy keeps its own cover file (offline, the lock screen).
+            if let local = Downloads.shared.localCover(book.id),
+               let (data, resp) = try? await URLSession.shared.data(from: url),
+               (resp as? HTTPURLResponse)?.statusCode == 200, UIImage(data: data) != nil {
+                try? data.write(to: local)
+                ImageLoader.shared.forget(local)
+            }
+            // The new cover has a new address (the book's updatedAt).
+            await LibraryStore.shared.refreshNewest()
+            if Player.shared.nowPlaying?.book.id == book.id {
+                Player.shared.loadArtwork(LibraryStore.shared.books.first { $0.id == book.id } ?? book)
+            }
+            Haptics.success()
+            Toast.show("Cover saved to your server")
+            dismiss()
+        case .some(403):
+            Haptics.failure()
+            Toast.show("Your account isn't allowed to change covers on this server.")
+        case .some(let c):
+            Haptics.failure()
+            Toast.show("The server didn't take it (\(c)).")
+        case nil:
+            Haptics.failure()
+            Toast.show("Couldn't reach the server.")
+        }
+    }
+}
