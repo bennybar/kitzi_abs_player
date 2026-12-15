@@ -53,13 +53,12 @@ struct PlayerChaptersSheet: View {
 
     /// The playing chapter's row: tinted, and filled from the left as far as it's played.
     private func chapterFill(done: Double) -> some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Color.accentColor.opacity(0.08)
-                Color.accentColor.opacity(0.18)
-                    .frame(width: g.size.width * min(max(done, 0), 1))
-                    .animation(.linear(duration: 0.5), value: done)
-            }
+        // No GeometryReader: SwiftUI runs its closure off the main actor here, which traps.
+        ZStack {
+            Color.accentColor.opacity(0.08)
+            Color.accentColor.opacity(0.18)
+                .scaleEffect(x: min(max(done, 0), 1), y: 1, anchor: .leading)
+                .animation(.linear(duration: 0.5), value: done)
         }
     }
 }
