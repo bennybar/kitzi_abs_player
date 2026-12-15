@@ -77,6 +77,18 @@ class RadarTest {
     }
 
     @Test
+    fun `a book notified before, gone from the list and found again, isn't notified again`() {
+        val back = find("BACK", today.plusDays(20))
+        val m = Radar.merge(emptyList(), mapOf("BACK" to back), incomplete = false, firstRun = false, today = today,
+            told = mapOf("BACK" to seconds(today.minusDays(10))))
+        assertTrue(m.fresh.isEmpty() && m.nowOut.isEmpty())
+        assertEquals(listOf("BACK"), m.finds.map { it.asin })
+        // Still coming: told it's out on the day, as before.
+        val out = Radar.merge(m.finds, mapOf("BACK" to back.copy(releaseDate = today.toString())), false, false, today)
+        assertEquals(listOf("BACK"), out.nowOut.map { it.asin })
+    }
+
+    @Test
     fun `an incomplete check keeps earlier finds still in the window`() {
         val kept = find("KEPT", today.minusDays(10))
         val stale = find("STALE", today.minusDays(60))

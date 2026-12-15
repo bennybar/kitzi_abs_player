@@ -115,7 +115,7 @@ object Radar {
     /** Signed out: the finds, followed narrators and checks were that account's. */
     fun clear() {
         _finds.value = emptyList()
-        listOf("radar_finds", "radar_checked_at", "radar_seeded", "radar_language", KEY_NARRATORS).forEach { Services.prefs.remove(it) }
+        listOf("radar_finds", "radar_told", "radar_checked_at", "radar_seeded", "radar_language", KEY_NARRATORS).forEach { Services.prefs.remove(it) }
     }
 
     /**
@@ -192,9 +192,16 @@ object Radar {
             coroutineContext.ensureActive()
             // The first run just fills the list: no flood of notifications.
             val firstRun = !prefs.contains("radar_seeded")
-            val m = merge(_finds.value, found, incomplete, firstRun, today)
+            // Every book ever notified (ASIN: when), kept 9 months: a find that drops out
+            // of a check (its author fell out of the top 40, Audible's search shifted)
+            // and comes back isn't news again.
+            val told = runCatching { json.decodeFromString<Map<String, Double>>(prefs.getString("radar_told").orEmpty()) }
+                .getOrDefault(_finds.value.associate { it.asin to it.foundAt })
+            val m = merge(_finds.value, found, incomplete, firstRun, today, told)
             _finds.value = m.finds
             prefs.putString("radar_finds", json.encodeToString(m.finds))
+            val keep = (told + m.finds.filter { it.asin !in told }.associate { it.asin to now }).filterValues { now - it < 270 * 86400.0 }
+            prefs.putString("radar_told", json.encodeToString(keep))
             prefs.putDouble("radar_checked_at", now)
             prefs.putBoolean("radar_seeded", true)
             Notifier.releases(m.fresh, m.nowOut, today)
@@ -218,16 +225,23 @@ object Radar {
      * This check's [found] books against the [previous] finds. New ones are notified,
      * a coming one once more when it's out (not on the [firstRun]). Finds no longer
      * found go (now in the library, or past the window); after an [incomplete] check,
-     * the ones it didn't see again stay while still in the window.
+     * the ones it didn't see again stay while still in the window. One in [told]
+     * (notified before, then gone from the list) comes back without a notification.
      */
-    fun merge(previous: List<RadarFind>, found: Map<String, RadarFind>, incomplete: Boolean, firstRun: Boolean, today: LocalDate): Merge {
+    fun merge(
+        previous: List<RadarFind>, found: Map<String, RadarFind>, incomplete: Boolean, firstRun: Boolean, today: LocalDate,
+        told: Map<String, Double> = emptyMap(),
+    ): Merge {
         val known = previous.associateBy { it.asin }
         val fresh = ArrayList<RadarFind>()
         val nowOut = ArrayList<RadarFind>()
         val merged = ArrayList<RadarFind>()
         for ((asin, f) in found) {
             val old = known[asin]
-            if (old == null) {
+            val toldAt = told[asin]
+            if (old == null && toldAt != null) {
+                merged += f.copy(foundAt = toldAt, announcedOut = !f.isUpcoming(today))
+            } else if (old == null) {
                 val new = f.copy(announcedOut = !f.isUpcoming(today))
                 fresh += new
                 merged += new

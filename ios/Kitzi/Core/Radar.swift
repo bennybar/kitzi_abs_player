@@ -54,7 +54,7 @@ final class Radar {
     /// The finds are the signed-in account's library's (sign-out).
     func clear() {
         finds = []
-        for k in ["radar_finds", "radar_checked_at", "radar_seeded", "radar_language"] { Store.set(nil, k) }
+        for k in ["radar_finds", "radar_told", "radar_checked_at", "radar_seeded", "radar_language"] { Store.set(nil, k) }
     }
 
     /// Newest release first; upcoming after the recent ones.
@@ -131,7 +131,7 @@ final class Radar {
         var authorWeight: [String: Int] = [:]
         for b in library.books { if let a = b.authors.first ?? b.author { authorWeight[a, default: 0] += 1 } }
         for b in library.continueListening { if let a = b.authors.first ?? b.author { authorWeight[a, default: 0] += 100 } }
-        let authors = authorWeight.sorted { $0.value > $1.value }.prefix(40).map(\.key)
+        let authors = authorWeight.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(40).map(\.key)
         // Five at a time (one after another, 40 took most of a background refresh's time).
         for chunk in stride(from: 0, to: authors.count, by: 5).map({ Array(authors[$0..<min($0 + 5, authors.count)]) }) {
             if Task.isCancelled { return } // out of time: not marked checked, so it runs again
@@ -190,6 +190,11 @@ final class Radar {
         if Task.isCancelled { return }
         // What's new since last time is notified; a coming book once more on release day.
         let known = Dictionary(uniqueKeysWithValues: finds.map { ($0.asin, $0) })
+        // Every book ever notified (ASIN: when), kept 9 months: a find that drops out
+        // of a check (its author fell out of the top 40, Audible's search shifted)
+        // and comes back isn't news again.
+        var told = (Store.d.dictionary(forKey: "radar_told") as? [String: Double])
+            ?? Dictionary(finds.map { ($0.asin, $0.foundAt) }, uniquingKeysWith: { a, _ in a })
         var fresh: [Find] = []
         var nowOut: [Find] = []
         var merged: [Find] = []
@@ -198,6 +203,11 @@ final class Radar {
                 let again = Self.seenAgain(old, releaseDate: f.releaseDate)
                 if again.nowOut { nowOut.append(again.find) }
                 merged.append(again.find)
+            } else if let at = told[asin] {
+                var f = f
+                f.foundAt = at
+                f.announcedOut = !f.isUpcoming
+                merged.append(f)
             } else {
                 var f = f
                 f.announcedOut = !f.isUpcoming
@@ -212,6 +222,9 @@ final class Radar {
         }
         finds = merged
         save()
+        let stamp = now.timeIntervalSince1970
+        for f in merged where told[f.asin] == nil { told[f.asin] = stamp }
+        Store.set(told.filter { stamp - $0.value < 270 * 86400 }, "radar_told")
         Store.set(now.timeIntervalSince1970, "radar_checked_at")
         // The first run just fills the list: no flood of notifications.
         let firstRun = Store.d.object(forKey: "radar_seeded") == nil
