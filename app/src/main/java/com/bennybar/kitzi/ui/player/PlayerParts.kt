@@ -87,6 +87,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -814,6 +815,8 @@ fun ChapterSheet(
     chapters: List<Chapter>,
     currentIndex: Int,
     totalSec: Double?,
+    positionSec: Double,
+    speed: Double,
     onPick: (Chapter) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -834,11 +837,17 @@ fun ChapterSheet(
                 // Each chapter's length, which says more than its start time.
                 val end = chapters.getOrNull(index + 1)?.startSec ?: totalSec
                 val length = end?.let { (it - chapter.startSec).coerceAtLeast(0.0) }
+                // The playing chapter fills from the left as far as it's played.
+                val done = if (current && length != null && length > 0) ((positionSec - chapter.startSec) / length).coerceIn(0.0, 1.0).toFloat() else 0f
+                val fill by androidx.compose.animation.core.animateFloatAsState(done, label = "chapterFill")
+                val tint = MaterialTheme.colorScheme.primaryContainer
+                val playedFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clickable { onPick(chapter) }
-                        .background(if (current) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else Color.Transparent)
+                        .background(if (current) tint.copy(alpha = 0.45f) else Color.Transparent)
+                        .drawBehind { if (current) drawRect(playedFill, size = size.copy(width = size.width * fill)) }
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -860,7 +869,9 @@ fun ChapterSheet(
                     )
                     length?.let {
                         Text(
-                            com.bennybar.kitzi.ui.common.formatHm(it.toLong()).takeIf { _ -> it >= 60 } ?: formatClock(it.toLong()),
+                            // The playing chapter: what's left of it, at the playing speed.
+                            if (current) "−" + formatClock(((end!! - positionSec).coerceAtLeast(0.0) / speed.coerceAtLeast(0.1)).toLong())
+                            else com.bennybar.kitzi.ui.common.formatHm(it.toLong()).takeIf { _ -> it >= 60 } ?: formatClock(it.toLong()),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp),

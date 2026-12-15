@@ -555,6 +555,8 @@ fun PlayerScreen(contentPadding: androidx.compose.foundation.layout.PaddingValue
             chapters = np.chapters,
             currentIndex = chapter?.index ?: -1,
             totalSec = controller.totalDurationSec(),
+            positionSec = positionSec,
+            speed = speed,
             onPick = { controller.seekGlobal(it.startSec); showChapters = false },
             onDismiss = { showChapters = false },
         )

@@ -31,7 +31,9 @@ struct PlayerChaptersSheet: View {
                                 .fontWeight(i == current ? .semibold : .regular)
                                 .foregroundStyle(i == current ? Color.accentColor : (i < current ? .secondary : .primary))
                             Spacer(minLength: 8)
-                            Text(Format.clock(max(end - c.startSec, 0)))
+                            // The playing chapter: what's left of it, at the playing speed.
+                            Text(i == current ? "−" + Format.clock(max(end - player.position, 0) / max(player.speed, 0.1))
+                                              : Format.clock(max(end - c.startSec, 0)))
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
