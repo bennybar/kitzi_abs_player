@@ -38,7 +38,7 @@ struct PlayerChaptersSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(i == current ? Color.accentColor.opacity(0.12) : Color.clear)
+                    .listRowBackground(i == current ? chapterFill(done: end > c.startSec ? (player.position - c.startSec) / (end - c.startSec) : 0) : nil)
                     .id(i)
                 }
                 .listStyle(.plain)
@@ -49,6 +49,18 @@ struct PlayerChaptersSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// The playing chapter's row: tinted, and filled from the left as far as it's played.
+    private func chapterFill(done: Double) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Color.accentColor.opacity(0.08)
+                Color.accentColor.opacity(0.18)
+                    .frame(width: g.size.width * min(max(done, 0), 1))
+                    .animation(.linear(duration: 0.5), value: done)
+            }
+        }
     }
 }
 
