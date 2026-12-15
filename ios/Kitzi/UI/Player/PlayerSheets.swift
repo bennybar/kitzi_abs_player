@@ -31,11 +31,13 @@ struct PlayerChaptersSheet: View {
                                 .fontWeight(i == current ? .semibold : .regular)
                                 .foregroundStyle(i == current ? Color.accentColor : (i < current ? .secondary : .primary))
                             Spacer(minLength: 8)
-                            // The playing chapter: what's left of it, at the playing speed.
-                            Text(i == current ? "−" + Format.clock(max(end - player.position, 0) / max(player.speed, 0.1))
-                                              : Format.clock(max(end - c.startSec, 0)))
+                            // The length; for the playing chapter, also what's left of it (at the playing speed).
+                            Text(Format.clock(max(end - c.startSec, 0))
+                                 + (i == current ? " (" + Format.clock(max(end - player.position, 0) / max(player.speed, 0.1)) + " left)" : ""))
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                // The times show in full; a long name is cut instead.
+                                .fixedSize()
                         }
                         .contentShape(Rectangle())
                     }

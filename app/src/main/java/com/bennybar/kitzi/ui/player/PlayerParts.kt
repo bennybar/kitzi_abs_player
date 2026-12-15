@@ -869,9 +869,9 @@ fun ChapterSheet(
                     )
                     length?.let {
                         Text(
-                            // The playing chapter: what's left of it, at the playing speed.
-                            if (current) "−" + formatClock(((end!! - positionSec).coerceAtLeast(0.0) / speed.coerceAtLeast(0.1)).toLong())
-                            else com.bennybar.kitzi.ui.common.formatHm(it.toLong()).takeIf { _ -> it >= 60 } ?: formatClock(it.toLong()),
+                            // The length; for the playing chapter, also what's left of it (at the playing speed).
+                            (com.bennybar.kitzi.ui.common.formatHm(it.toLong()).takeIf { _ -> it >= 60 } ?: formatClock(it.toLong())) +
+                                (if (current) " (" + formatClock(((end!! - positionSec).coerceAtLeast(0.0) / speed.coerceAtLeast(0.1)).toLong()) + " left)" else ""),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp),
