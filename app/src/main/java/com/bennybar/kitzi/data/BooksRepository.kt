@@ -37,6 +37,9 @@ data class Library(val id: String, val name: String, val mediaType: String?)
 
 data class Author(val name: String, val bookCount: Int, val imageUrl: String?, val description: String? = null)
 
+/** An author the server has no photo for (Library Health). */
+data class AuthorWithoutPhoto(val id: String, val name: String, val bookCount: Int)
+
 /** A series row for the browse list: name, book count, and up to three member cover URLs for the fanned deck. */
 @androidx.compose.runtime.Immutable
 data class SeriesRow(val name: String, val bookCount: Int, val coverUrls: List<String>)
@@ -763,9 +766,12 @@ class BooksRepository(
      * (cover, description, narrators, series…) and keeps what it already has.
      * Null, or why it couldn't.
      */
-    suspend fun quickMatch(itemId: String, title: String, author: String?, asin: String?): String? = withContext(Dispatchers.IO) {
+    suspend fun quickMatch(
+        itemId: String, title: String, author: String?, asin: String?,
+        store: String = com.bennybar.kitzi.data.audible.AudibleCatalog.store,
+    ): String? = withContext(Dispatchers.IO) {
         val body = kotlinx.serialization.json.buildJsonObject {
-            put("provider", kotlinx.serialization.json.JsonPrimitive("audible"))
+            put("provider", kotlinx.serialization.json.JsonPrimitive(if (store == "us") "audible" else "audible.$store"))
             put("title", kotlinx.serialization.json.JsonPrimitive(title))
             put("overrideCover", kotlinx.serialization.json.JsonPrimitive(false))
             put("overrideDetails", kotlinx.serialization.json.JsonPrimitive(false))
@@ -809,6 +815,79 @@ class BooksRepository(
             }
             403 -> "Your account isn't allowed to change covers on this server."
             else -> "The server didn't take it ($code)."
+        }
+    }
+
+    /**
+     * What the book is missing (cover, description, narrators, year, publisher),
+     * from Audible's catalog; what it has is kept. The server's Quick Match reads
+     * Audible through Audnexus, which lacks many books (its lookup ends in a 404 and
+     * nothing is filled). Null, or why it couldn't.
+     */
+    suspend fun fillFromAudible(b: Book, asin: String): String? = withContext(Dispatchers.IO) {
+        val catalog = com.bennybar.kitzi.data.audible.AudibleCatalog
+        // Audible leaves the summary out unless the extended attributes are asked for too.
+        val url = "${catalog.base}/products/$asin?response_groups=product_attrs,contributors,product_desc,product_extended_attrs,media&image_sizes=2400"
+        val p = runCatching { catalog.get(url, 86400) }.getOrNull()?.get("product").obj() ?: return@withContext "Couldn't reach Audible."
+        val meta = kotlinx.serialization.json.buildJsonObject {
+            if (b.description.isNullOrBlank()) p["publisher_summary"].str()?.let { put("description", kotlinx.serialization.json.JsonPrimitive(it)) }
+            val narrators = p["narrators"].arr().orEmpty().mapNotNull { it.obj()?.get("name").str() }
+            if (b.narrators.isEmpty() && narrators.isNotEmpty()) {
+                put("narrators", JsonArray(narrators.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            }
+            val year = p["release_date"].str()?.take(4)
+            if (b.publishYear == null && year?.toIntOrNull() != null) put("publishedYear", kotlinx.serialization.json.JsonPrimitive(year))
+            if (b.publisher.isNullOrBlank()) p["publisher_name"].str()?.let { put("publisher", kotlinx.serialization.json.JsonPrimitive(it)) }
+        }
+        val cover = if (b.hasCover == false) p["product_images"].obj()?.get("2400").str() else null
+        if (meta.isEmpty() && cover == null) return@withContext "Audible has nothing to add for ${b.title}."
+        fun failed(code: Int?): String? = when (code) {
+            null -> "Couldn't reach the server."
+            in 200..299 -> null
+            403 -> "Your account isn't allowed to edit books on this server."
+            else -> "The server didn't take it ($code)."
+        }
+        if (meta.isNotEmpty()) {
+            val body = kotlinx.serialization.json.buildJsonObject { put("metadata", meta) }.toString()
+            failed(runCatching { api.send("/api/items/${b.id}/media", "PATCH", body) }.getOrNull()?.first)?.let { return@withContext it }
+        }
+        // The server fetches the picture itself.
+        if (cover != null) {
+            val body = kotlinx.serialization.json.buildJsonObject { put("url", kotlinx.serialization.json.JsonPrimitive(cover)) }.toString()
+            failed(runCatching { api.send("/api/items/${b.id}/cover", "POST", body) }.getOrNull()?.first)?.let { return@withContext it }
+        }
+        null
+    }
+
+    /** The library's authors the server has no photo for (null: it couldn't be asked). */
+    suspend fun authorsWithoutPhoto(): List<AuthorWithoutPhoto>? = withContext(Dispatchers.IO) {
+        val counts = dao.authorsWithCounts().associate { it.name to it.bookCount }
+        val all = runCatching { api.authors(libraryId) }.getOrNull() ?: return@withContext null
+        all.mapNotNull { j ->
+            val id = j["id"].str() ?: return@mapNotNull null
+            val name = j["name"].str() ?: return@mapNotNull null
+            val count = counts[name] ?: return@mapNotNull null
+            if (j["imagePath"].str() != null) null else AuthorWithoutPhoto(id, name, count)
+        }.sortedWith(compareByDescending<AuthorWithoutPhoto> { it.bookCount }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+
+    /**
+     * Has the server fill the author's photo and bio from Audible ([asin]: the
+     * author's Audible id, when known; by name otherwise). Null, or why it couldn't.
+     */
+    suspend fun matchAuthor(id: String, name: String, asin: String?, region: String): String? = withContext(Dispatchers.IO) {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("q", kotlinx.serialization.json.JsonPrimitive(name))
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+            asin?.let { put("asin", kotlinx.serialization.json.JsonPrimitive(it)) }
+        }.toString()
+        val (code, _) = runCatching { api.send("/api/authors/$id/match", "POST", body) }.getOrNull()
+            ?: return@withContext "Couldn't reach the server."
+        when (code) {
+            in 200..299 -> null
+            403 -> "Your account isn't allowed to edit authors on this server."
+            404 -> "Audible doesn't have $name."
+            else -> "The server couldn't match $name ($code)."
         }
     }
 

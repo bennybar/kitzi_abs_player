@@ -17,6 +17,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
@@ -51,13 +54,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.bennybar.kitzi.data.AuthorWithoutPhoto
 import com.bennybar.kitzi.data.BackgroundWork
 import com.bennybar.kitzi.data.Services
 import com.bennybar.kitzi.data.audible.AudibleBook
+import com.bennybar.kitzi.data.audible.AudibleCatalog
+import com.bennybar.kitzi.data.audible.AudibleMatch
 import com.bennybar.kitzi.data.audible.AudibleRatingService
 import com.bennybar.kitzi.data.audible.SeriesSweep
 import com.bennybar.kitzi.data.audible.SeriesSync
 import com.bennybar.kitzi.data.model.Book
+import com.bennybar.kitzi.data.model.obj
+import com.bennybar.kitzi.data.model.arr
+import com.bennybar.kitzi.data.model.str
 import com.bennybar.kitzi.ui.audible.AudibleChaptersDialog
 import com.bennybar.kitzi.ui.audible.LocalKitziNav
 import com.bennybar.kitzi.ui.browse.BrowseEmptyState
@@ -76,6 +85,8 @@ private enum class Issue(val title: String, val icon: ImageVector, val fix: Stri
     COVER("No Cover", Icons.Default.Image, "Fill from Audible", FILL),
     DESCRIPTION("No Description", Icons.AutoMirrored.Filled.Notes, "Fill from Audible", FILL),
     NARRATOR("No Narrator", Icons.Default.Mic, "Fill from Audible", FILL),
+    YEAR("No Year", Icons.Default.CalendarToday, "Fill from Audible", FILL),
+    PUBLISHER("No Publisher", Icons.Default.Business, "Fill from Audible", FILL),
     ASIN(
         "Not Matched to Audible", Icons.Default.Link, "Match to Audible",
         "Finds the book on Audible and saves the match to your server when the title, author and length agree, so ratings, " +
@@ -90,6 +101,8 @@ private enum class Issue(val title: String, val icon: ImageVector, val fix: Stri
         COVER -> b.hasCover == false
         DESCRIPTION -> b.description.isNullOrBlank()
         NARRATOR -> b.narrators.isEmpty()
+        YEAR -> b.publishYear == null
+        PUBLISHER -> b.publisher.isNullOrBlank()
         ASIN -> b.asin == null
         CHAPTERS -> (b.chapterCount ?: 2) <= 1 && (b.durationMs ?: 0) > 2 * 3600_000L
     }
@@ -98,7 +111,8 @@ private enum class Issue(val title: String, val icon: ImageVector, val fix: Stri
 /** Fix All runs here, as Radar's checks do, so leaving the screen doesn't stop it halfway (and skip the sync). */
 private val fixAllScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-private const val FILL = "Fill from Audible asks your server to fill in what's missing. What the book already has is kept."
+private const val FILL = "Fill from Audible fills in what the book is missing (cover, description, narrator, year, publisher) from Audible. " +
+    "What it already has is kept."
 
 /**
  * Close Audible matches waiting for a yes or no (Check These). Kept while the app
@@ -108,9 +122,11 @@ private val toCheck = MutableStateFlow<List<Pair<Book, AudibleBook>>>(emptyList(
 
 /**
  * Settings › Library Health: what the library's books are missing (a cover, a
- * description, the narrator, an Audible match, chapters), each with a fix from
- * Audible: the server's Quick Match (fills only what's missing), the Audible
- * match, or Audible's chapters. Series have their own screen (the sweep).
+ * description, the narrator, a year, a publisher, an Audible match, chapters) and
+ * the authors without a photo, each with a fix from Audible: what's missing from
+ * Audible's catalog (the server's Quick Match for a book not surely matched), the
+ * Audible match, Audible's chapters, or the author's photo and bio. Series have
+ * their own screen (the sweep).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,7 +148,17 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
     /** Sections showing every book, not the first 50. */
     var expanded by remember { mutableStateOf(emptySet<Issue>()) }
     val checks by toCheck.collectAsState()
+    /** Authors the server has no photo for, and those filled (or being filled) here. */
+    var noPhoto by remember { mutableStateOf(emptyList<AuthorWithoutPhoto>()) }
+    var authorsWorking by remember { mutableStateOf(emptySet<String>()) }
+    var authorsDone by remember { mutableStateOf(emptySet<String>()) }
+    var confirmAuthors by remember { mutableStateOf(false) }
+    var fillingAuthors by remember { mutableStateOf(false) }
+    var expandedAuthors by remember { mutableStateOf(false) }
 
+    LaunchedEffect(reload) {
+        noPhoto = Services.books.authorsWithoutPhoto() ?: noPhoto
+    }
     LaunchedEffect(reload) {
         val all = Services.books.allAudiobooks()
         books = all
@@ -176,7 +202,13 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                 } catch (e: Exception) {
                     "Couldn't reach Audible."
                 }
-                else -> Services.books.quickMatch(b.id, b.title, b.authors.firstOrNull() ?: b.author, b.asin)
+                else -> {
+                    // The server finds the book by title, which some titles defeat ("The 7 1/2
+                    // Deaths…"): Kitzi's own Audible match is used when it's sure.
+                    val asin = b.asin ?: AudibleRatingService.lookup(b)?.takeIf { it.sure == true && it.asin.isNotEmpty() }?.asin
+                    if (asin != null) Services.books.fillFromAudible(b, asin)
+                    else Services.books.quickMatch(b.id, b.title, b.authors.firstOrNull() ?: b.author, null)
+                }
             }
         } finally {
             working = working - k
@@ -184,6 +216,32 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
         if (why == null) done = done + k else if (!quiet) Snackbars.show(why)
         return why
     }
+
+    /** The author's Audible id, from one of their books matched to Audible. */
+    suspend fun audibleId(name: String): String? {
+        val want = AudibleMatch.norm(name)
+        for (b in Services.books.booksByAuthor(name).take(3)) {
+            val asin = AudibleRatingService.asin(b) ?: continue
+            val root = runCatching { AudibleCatalog.get("${AudibleCatalog.base}/products/$asin?response_groups=contributors", 86400) }.getOrNull()
+            root?.get("product").obj()?.get("authors").arr().orEmpty().mapNotNull { it.obj() }
+                .firstOrNull { it["name"].str()?.let(AudibleMatch::norm) == want }?.get("asin").str()?.let { return it }
+        }
+        return null
+    }
+
+    /** Null, or why it couldn't. */
+    suspend fun fillAuthor(a: AuthorWithoutPhoto, quiet: Boolean = false): String? {
+        authorsWorking = authorsWorking + a.name
+        val why = try {
+            Services.books.matchAuthor(a.id, a.name, audibleId(a.name), AudibleCatalog.store)
+        } finally {
+            authorsWorking = authorsWorking - a.name
+        }
+        if (why == null) authorsDone = authorsDone + a.name else if (!quiet) Snackbars.show(why)
+        return why
+    }
+
+    val authors = noPhoto.filter { it.name !in authorsDone }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(icon = Icons.Default.HealthAndSafety, title = "Library Health", onBack = onBack)
@@ -226,9 +284,11 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                if (books != null && groups.all { it.second.isEmpty() } && checks.isEmpty()) {
+                if (books != null && groups.all { it.second.isEmpty() } && checks.isEmpty() && authors.isEmpty()) {
                     item {
-                        BrowseEmptyState(Icons.Default.Verified, "All in order", "Every book has a cover, a description, its narrator, an Audible match and chapters.")
+                        BrowseEmptyState(Icons.Default.Verified, "All in order",
+                            "Every book has a cover, a description, its narrator, a year, a publisher, an Audible match and chapters, " +
+                                "and every author a photo.")
                     }
                 }
                 if (checks.isNotEmpty()) {
@@ -279,7 +339,7 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                                     Text(if (stopAll) "Stopping…" else "Stop", color = MaterialTheme.colorScheme.error)
                                 }
                             } else if (issue != Issue.CHAPTERS && list.size > 1) {
-                                TextButton(onClick = { confirmAll = issue }, enabled = fixingAll == null) { Text("Fix All") }
+                                TextButton(onClick = { confirmAll = issue }, enabled = fixingAll == null && !fillingAuthors) { Text("Fix All") }
                             }
                         }
                     }
@@ -320,6 +380,57 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                         Text(issue.explain, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                if (authors.isNotEmpty()) {
+                    item(key = "authors") {
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AccountCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Text(
+                                "Authors Without a Photo · ${authors.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(start = 10.dp),
+                            )
+                            if (fillingAuthors) {
+                                TextButton(onClick = { stopAll = true }, enabled = !stopAll) {
+                                    Text(if (stopAll) "Stopping…" else "Stop", color = MaterialTheme.colorScheme.error)
+                                }
+                            } else if (authors.size > 1) {
+                                TextButton(onClick = { confirmAuthors = true }, enabled = fixingAll == null) { Text("Fix All") }
+                            }
+                        }
+                    }
+                    items(if (expandedAuthors) authors else authors.take(50), key = { "author|${it.id}" }) { a ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.AccountCircle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Text(a.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(if (a.bookCount == 1) "1 book" else "${a.bookCount} books", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (a.name in authorsWorking) {
+                                    KitziLoading(Modifier.size(32.dp))
+                                } else {
+                                    FilledTonalButton(onClick = { scope.launch { fillAuthor(a) } }) { Text("Fill from Audible") }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        if (authors.size > 50 && !expandedAuthors) {
+                            TextButton(onClick = { expandedAuthors = true }) { Text("Show All ${authors.size}") }
+                        }
+                        Text(
+                            "Fill from Audible asks your server for the author's photo and bio. Kitzi finds the author on Audible through " +
+                                "one of their books, so it's the right person; by name when none of their books is matched.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -337,7 +448,7 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                 Text(
                     when (issue) {
                         Issue.ASIN -> "Each book is looked up on Audible. A sure match is saved to your server (in the log, with Undo); close ones are listed to check."
-                        else -> "Your server fills in what each book is missing from Audible. What they already have is kept."
+                        else -> "Each book gets what it is missing from Audible. What it already has is kept. You can stop it as it goes."
                     }
                 )
             },
@@ -377,6 +488,41 @@ fun LibraryHealthScreen(onBack: () -> Unit, onOpenSweep: () -> Unit) {
                 }) { Text("Fix ${list.size} Books") }
             },
             dismissButton = { TextButton(onClick = { confirmAll = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmAuthors) {
+        AlertDialog(
+            onDismissRequest = { confirmAuthors = false },
+            title = { Text("Fill all of them from Audible?") },
+            text = { Text("Your server fills in each author's photo and bio from Audible. You can stop it as it goes.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAuthors = false
+                    fixAllScope.launch {
+                        val list = authors
+                        var tried = 0
+                        var failed = 0
+                        fillingAuthors = true
+                        stopAll = false
+                        BackgroundWork.run("Fixing library", "Author photos from Audible · ${list.size} authors") { work ->
+                            for (a in list) {
+                                if (stopAll || work.expired) break
+                                work.update(tried, list.size, "Author photos from Audible · ${tried + 1} of ${list.size}")
+                                tried++
+                                if (fillAuthor(a, quiet = true) != null) failed++
+                            }
+                        }
+                        fillingAuthors = false
+                        Snackbars.show(listOfNotNull(
+                            "Filled ${tried - failed} of ${list.size}",
+                            "$failed not found".takeIf { failed > 0 },
+                            "stopped".takeIf { tried < list.size },
+                        ).joinToString(" · "))
+                    }
+                }) { Text("Fill ${authors.size} Authors") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAuthors = false }) { Text("Cancel") } },
         )
     }
 }
