@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -100,6 +101,7 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
     var notFound by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showAudibleChapters by remember { mutableStateOf(false) }
+    var showAudibleCover by remember { mutableStateOf(false) }
     /** Audible's series for the book, to confirm before saving them to the server. */
     var seriesChange by remember { mutableStateOf<com.bennybar.kitzi.data.audible.SeriesSync.Change?>(null) }
     var showFinishBy by remember { mutableStateOf(false) }
@@ -227,6 +229,11 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
                 Box {
                     IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
                     androidx.compose.material3.DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Cover from Audible") },
+                            leadingIcon = { Icon(Icons.Default.Image, null) },
+                            onClick = { showMenu = false; showAudibleCover = true },
+                        )
                         androidx.compose.material3.DropdownMenuItem(
                             text = { Text("Chapters from Audible") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, null) },
@@ -621,6 +628,10 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { achewReplacing = null; nav.openAchew() }) { Text("Open Achew") } },
         )
+    }
+
+    if (showAudibleCover) {
+        com.bennybar.kitzi.ui.audible.AudibleCoverDialog(b, onDismiss = { showAudibleCover = false })
     }
 
     if (showAudibleChapters) {

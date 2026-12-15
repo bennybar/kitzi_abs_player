@@ -785,6 +785,33 @@ class BooksRepository(
         }
     }
 
+    /**
+     * Has the server replace the book's cover with the picture at [url] (the server
+     * downloads it). A downloaded copy's own cover file is fetched again, and the
+     * book is refreshed so its cover address (the book's updatedAt) changes.
+     * Null, or why it couldn't.
+     */
+    suspend fun setCoverFromUrl(itemId: String, url: String): String? = withContext(Dispatchers.IO) {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("url", kotlinx.serialization.json.JsonPrimitive(url))
+        }.toString()
+        val (code, _) = runCatching { api.send("/api/items/$itemId/cover", "POST", body) }.getOrNull()
+            ?: return@withContext "Couldn't reach the server."
+        when (code) {
+            in 200..299 -> {
+                if (runCatching { Services.downloads.downloadedItemIds() }.getOrDefault(emptyList()).contains(itemId)) {
+                    val dir = Services.downloadPaths.itemDir(itemId, libraryId)
+                    java.io.File(dir, "cover.jpg").delete()
+                    cacheCoverForOffline(itemId, dir)
+                }
+                runCatching { refresh() }
+                null
+            }
+            403 -> "Your account isn't allowed to change covers on this server."
+            else -> "The server didn't take it ($code)."
+        }
+    }
+
     /** The book's series on the server now, with their ids (null: it couldn't be asked). */
     suspend fun serverSeries(itemId: String): List<Pair<String?, com.bennybar.kitzi.data.audible.SeriesSync.Entry>>? =
         withContext(Dispatchers.IO) {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -577,4 +578,74 @@ private fun mismatch(runtime: Double?, duration: Double?): String? {
 private fun clock(sec: Double): String {
     val s = sec.toLong()
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+/** Audible's cover next to the book's own; "Use" has the server take Audible's. */
+@Composable
+fun AudibleCoverDialog(book: Book, onDismiss: () -> Unit) {
+    var url by remember { mutableStateOf<String?>(null) }
+    var looked by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(book.id) {
+        try {
+            val asin = AudibleRatingService.asin(book) ?: return@LaunchedEffect
+            val root = runCatching {
+                com.bennybar.kitzi.data.audible.AudibleCatalog.get(
+                    "${com.bennybar.kitzi.data.audible.AudibleCatalog.base}/products/$asin?image_sizes=2400&response_groups=media", 86400)
+            }.getOrNull()
+            url = ((root?.get("product") as? kotlinx.serialization.json.JsonObject)?.get("product_images") as? kotlinx.serialization.json.JsonObject)
+                ?.get("2400")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        } finally {
+            looked = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Cover from Audible") },
+        text = {
+            when {
+                !looked -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    com.bennybar.kitzi.ui.common.KitziLoading(Modifier.size(32.dp))
+                    Text("Asking Audible…", modifier = Modifier.padding(start = 10.dp))
+                }
+                url == null -> Text("Audible doesn't have ${book.title}, or Kitzi couldn't match it.")
+                else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        listOf("Now" to book.coverUrl, "Audible" to url).forEach { (label, model) ->
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                AsyncImage(
+                                    model = model,
+                                    contentDescription = "$label cover",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)),
+                                )
+                                Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp))
+                            }
+                        }
+                    }
+                    Text("Replaces the book's cover on your server, for every app and device.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        },
+        confirmButton = {
+            if (url != null) {
+                TextButton(enabled = !saving, onClick = {
+                    scope.launch {
+                        saving = true
+                        val why = Services.books.setCoverFromUrl(book.id, url!!)
+                        saving = false
+                        if (why != null) { error = why; return@launch }
+                        Snackbars.show("Cover saved to your server")
+                        onDismiss()
+                    }
+                }) { Text(if (saving) "Saving…" else "Use") }
+            }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") } },
+    )
 }
