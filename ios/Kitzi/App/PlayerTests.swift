@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 
 /// A simulator run of the player's position rules (KITZI_TEST_OPEN=playertest):
 /// prints "KITZITEST …" lines, and puts the book back where it was.
@@ -587,8 +588,20 @@ enum QualityTests {
         typealias Q = QualityRules
         let h = 3600.0
         func n(_ c: Int, _ f: (Int) -> String) -> [String] { (1...c).map(f) }
-        check("low cover", Q.isLow(99, 132) && Q.isLow(500, 495) && !Q.isLow(500, 500))
-        check("larger cover", Q.betterCover((300, 300), (2400, 2400)) && !Q.betterCover((393, 600), (400, 400)) && !Q.betterCover((488, 488), (900, 900)))
+        check("low cover", Q.isLow(99, 132) && Q.isLow(500, 500) && !Q.isLow(1000, 1000))
+        check("larger cover", Q.betterCover((300, 300), (2400, 2400)) && !Q.betterCover((393, 600), (400, 400)) && Q.betterCover((488, 488), (900, 900)) && Q.betterCover((500, 500), (1200, 1200))
+              && !Q.betterCover((500, 500), (1100, 1100)) && !Q.betterCover((906, 906), (1300, 1300)))
+        func art(_ side: CGFloat, _ flip: Bool) -> UIImage {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            return UIGraphicsImageRenderer(size: .init(width: side, height: side), format: f).image { c in
+                for i in 0..<8 { for j in 0..<8 {
+                    UIColor(white: CGFloat((flip ? i * 5 + j * 3 : i * 3 + j * 7) % 8) / 8, alpha: 1).setFill()
+                    c.fill(CGRect(x: CGFloat(i) * side / 8, y: CGFloat(j) * side / 8, width: side / 8, height: side / 8))
+                } }
+            }
+        }
+        check("same artwork", (Q.distance(art(480, false), art(1600, false)) ?? 256) <= Q.sameArtwork)
+        check("other artwork", (Q.distance(art(480, false), art(1600, true)) ?? 0) > Q.sameArtwork)
         check("shape", Q.square(365, 400) && !Q.square(393, 600))
         check("numbers", Q.weakness(n(87) { String(format: "%03d", $0) }, durationSec: 10 * h) == .numbers)
         check("tracks", Q.weakness(n(32) { "Disc 1, Track \($0)" }, durationSec: 3 * h) == .numbers)

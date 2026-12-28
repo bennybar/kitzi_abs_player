@@ -11,6 +11,9 @@ struct QualityView: View {
     @State private var unticked: Set<String> = []
     @State private var confirm = false
     @State private var review: Review?
+    @State private var picking: Review?
+    /// Lists showing every book, not the first few: "cover|true" (kind, ready).
+    @State private var expanded: Set<String> = []
 
     private struct Review: Identifiable { let id = UUID(); let books: [Book]; let kind: QualityScan.Kind }
 
@@ -26,10 +29,10 @@ struct QualityView: View {
             if new > 0, new == library.books.count(where: \.isAudioBook) {
                 if quality.job == nil { intro }
             } else {
-                if new > 0, quality.job == nil {
+                if new > 0 || quality.outdated(library.books), quality.job == nil {
                     Section {
                         HStack {
-                            Text(new == 1 ? "1 book not scanned yet" : "\(new) books not scanned yet")
+                            Text(new == 0 ? "Kitzi now finds sharper covers too, and tells the same picture from different artwork" : new == 1 ? "1 book not scanned yet" : "\(new) books not scanned yet")
                             Spacer()
                             Button("Scan") { quality.scan() }.buttonStyle(.bordered).controlSize(.small)
                         }
@@ -68,6 +71,7 @@ struct QualityView: View {
                 NavigationLink { SeriesLogView() } label: { Label("Changes Log", systemImage: "clock.arrow.circlepath") }
             } label: { Label("More", systemImage: "ellipsis") }
         }
+        .sheet(item: $picking) { r in CoverPicker(books: r.books) }
         .sheet(item: $review) { r in QualityReview(books: r.books, kind: r.kind) }
     }
 
@@ -164,30 +168,35 @@ struct QualityView: View {
         }
         .listSectionSpacing(10)
         Section {
-            ForEach(books) { b in
+            ForEach(shown(books, true)) { b in
                 row(b, ticked: !unticked.contains(key(b))) { open(b, in: books) }
             }
+            showAll(books, true)
         } footer: {
-            Text(kind == .cover ? "Same shape, much larger on Audible. Tap a book to compare." : "The same length as Audible's, and no titles lost. Tap a book to compare.")
+            Text(kind == .cover ? "The same picture, sharper on Audible. Tap a book to compare." : "The same length as Audible's, and no titles lost. Tap a book to compare.")
         } }
     }
 
     private func lookSection(_ books: [Book]) -> some View {
         Group { Section {
-            Button { open(books[0], in: books) } label: {
-                Text(books.count == 1 ? "Review" : "Review \(books.count) One by One").fontWeight(.semibold).frame(maxWidth: .infinity)
+            Button {
+                if kind == .cover { picking = Review(books: books, kind: kind) } else { open(books[0], in: books) }
+            } label: {
+                Text(kind == .cover ? "Pick Covers" : books.count == 1 ? "Review" : "Review \(books.count) One by One").fontWeight(.semibold).frame(maxWidth: .infinity)
             }
             .buttonStyle(.glass).controlSize(.large)
             .disabled(quality.job != nil || quality.undoing)
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
         } header: {
-            Text("Take a Look · \(books.count)")
+            Text("\(kind == .cover ? "Your Pick" : "Take a Look") · \(books.count)")
         }
         .listSectionSpacing(10)
         Section {
-            ForEach(books) { b in row(b, ticked: nil) { open(b, in: books) } }
+            ForEach(shown(books, false)) { b in row(b, ticked: nil) { open(b, in: books) } }
+            showAll(books, false)
         } footer: {
-            Text("Audible's is probably better, but not surely. These change only when you choose them.")
+            Text(kind == .cover ? "Sharper on Audible, but not the same: different artwork, or a ribbon added. These change only when you choose them."
+                 : "Audible's is probably better, but not surely. These change only when you choose them.")
         } }
     }
 
@@ -203,6 +212,16 @@ struct QualityView: View {
                 }
                 if let d = quality.lastScan { Text("Last scan \(d.formatted(date: .abbreviated, time: .shortened))") }
             }
+        }
+    }
+
+    private func shown(_ books: [Book], _ ready: Bool) -> [Book] {
+        books.count <= 8 || expanded.contains("\(kind.rawValue)|\(ready)") ? books : Array(books.prefix(6))
+    }
+
+    @ViewBuilder private func showAll(_ books: [Book], _ ready: Bool) -> some View {
+        if shown(books, ready).count < books.count {
+            Button("Show All \(books.count)") { withAnimation(.kitzi) { _ = expanded.insert("\(kind.rawValue)|\(ready)") } }
         }
     }
 
@@ -265,6 +284,7 @@ struct QualityView: View {
     @ViewBuilder private func details(_ b: Book) -> some View {
         if kind == .cover, let f = quality.cover(b.id) {
             Text(verbatim: "\(min(f.width, f.height)) → \(min(f.newWidth, f.newHeight)) pixels").font(.caption).foregroundStyle(.secondary)
+            if f.poor { Text("Very low quality").font(.caption.weight(.semibold)).foregroundStyle(.red) }
         } else if let f = quality.chapters(b.id) {
             Text(f.summary).font(.caption).foregroundStyle(.secondary)
             if f.sample[0] != f.sample[1] {
@@ -288,6 +308,102 @@ extension QualityScan.ChapterFind {
         case .names: "\(mine.count) with one name"
         }
         return "\(now) → \(theirs.count) \(named ? "with names" : "chapters")"
+    }
+}
+
+/// Covers that would look different, yours and Audible's side by side: tap the one to
+/// have, then save them all. Untouched ones stay as they are, and stay suggested.
+struct CoverPicker: View {
+    let books: [Book]
+    @Environment(\.dismiss) private var dismiss
+    @State private var quality = QualityScan.shared
+    /// Audible's (true) or yours (false), for the ones tapped.
+    @State private var picks: [String: Bool] = [:]
+    @State private var confirmClose = false
+
+    var body: some View {
+        let use = books.filter { picks[$0.id] == true }, keep = books.filter { picks[$0.id] == false }
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 24)], spacing: 26) {
+                    ForEach(books) { pair($0) }
+                }
+                .padding(20)
+            }
+            .navigationTitle("Pick Covers")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { if picks.isEmpty { dismiss() } else { confirmClose = true } }
+                        .confirmationDialog("Discard your choices?", isPresented: $confirmClose, titleVisibility: .visible) {
+                            Button("Discard", role: .destructive) { dismiss() }
+                        }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("Pick All of Audible's") { for b in books { picks[b.id] = true } }
+                        Button("Keep All of Mine") { for b in books { picks[b.id] = false } }
+                        Button("Clear Choices") { picks = [:] }.disabled(picks.isEmpty)
+                    } label: { Label("More", systemImage: "ellipsis") }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    for b in keep { quality.ignore(b.id, .cover) }
+                    if !use.isEmpty { quality.fixAll(.cover, use) }
+                    dismiss()
+                } label: {
+                    Text(picks.isEmpty ? "Tap the Covers You Want"
+                         : [use.isEmpty ? nil : "Replace \(use.count)", keep.isEmpty ? nil : "Keep \(keep.count)"].compactMap { $0 }.joined(separator: ", "))
+                        .fontWeight(.semibold).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent).controlSize(.large)
+                .disabled(picks.isEmpty || quality.job != nil)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .background(.bar)
+            }
+        }
+        .interactiveDismissDisabled(!picks.isEmpty)
+    }
+
+    private func pair(_ b: Book) -> some View {
+        let f = quality.cover(b.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(b.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+            if let f, f.sameArtwork, let note = quality.note(b.id, .cover) { Text(note).font(.caption).foregroundStyle(.orange) }
+            HStack(alignment: .top, spacing: 14) {
+                choice(b, false, "Yours", f.map { min($0.width, $0.height) }, b.coverURL(width: 600))
+                choice(b, true, "Audible's", f.map { min($0.newWidth, $0.newHeight) }, f?.small)
+            }
+        }
+    }
+
+    private func choice(_ b: Book, _ audible: Bool, _ label: String, _ size: Int?, _ url: URL?) -> some View {
+        let on = picks[b.id] == audible, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            // Tapped again: no choice.
+            picks[b.id] = on ? nil : audible
+            Haptics.tap()
+        } label: {
+            VStack(spacing: 6) {
+                shape.fill(.quaternary)
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay { WholeImage(url: url) }
+                    .clipShape(shape)
+                    .overlay { if on { shape.strokeBorder(Color.accentColor, lineWidth: 4) } }
+                    .overlay(alignment: .topTrailing) {
+                        if on {
+                            Image(systemName: "checkmark.circle.fill").font(.title2)
+                                .symbolRenderingMode(.palette).foregroundStyle(.white, Color.accentColor).padding(8)
+                        }
+                    }
+                    .opacity(picks[b.id] == !audible ? 0.45 : 1)
+                Text(verbatim: "\(label)\(size.map { " · \($0) px" } ?? "")").font(.caption).foregroundStyle(on ? Color.accentColor : .secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label), \(b.title)")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

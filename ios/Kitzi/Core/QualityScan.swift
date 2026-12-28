@@ -1,10 +1,13 @@
 import Foundation
 import ImageIO
+import UIKit
 
 /// When a cover or a chapter list is poor, and when Audible's is really better.
 nonisolated enum QualityRules {
-    /// A cover's short side under this shows soft, even in lists.
-    static let lowCover = 500
+    /// A cover's short side under this shows soft on the book's page and in the player;
+    /// under `poorCover`, in lists too.
+    static let lowCover = 1000
+    static let poorCover = 500
 
     enum Weakness: String, Codable { case missing, long, numbers, names }
 
@@ -12,7 +15,48 @@ nonisolated enum QualityRules {
 
     /// Audible answers a small placeholder for some books: only a clearly larger picture counts.
     static func betterCover(_ old: (Int, Int), _ new: (Int, Int)) -> Bool {
-        min(new.0, new.1) >= 800 && min(new.0, new.1) >= 2 * min(old.0, old.1)
+        let o = min(old.0, old.1), n = min(new.0, new.1)
+        return n >= (o < poorCover ? 800 : 1200) && Double(n) >= 1.5 * Double(o)
+    }
+
+    /// How differently two pictures look, 0 to 256: whether each spot of a coarse grid is
+    /// brighter than the next, so size and compression don't count. Other artwork is
+    /// around 100 and more.
+    static func distance(_ a: UIImage, _ b: UIImage) -> Int? {
+        guard let x = outline(a), let y = outline(b) else { return nil }
+        return zip(x, y).count { $0 != $1 }
+    }
+    static let sameArtwork = 40
+
+    /// Audible's has the yellow "Only from Audible" ribbon across its corner, and mine doesn't.
+    static func addsRibbon(_ mine: UIImage, _ audible: UIImage) -> Bool { yellowCorner(audible) - yellowCorner(mine) > 0.25 }
+
+    /// How much of the ribbon's place (across the bottom right corner) is yellow, 0 to 1:
+    /// about half with the ribbon (its text is dark), next to nothing without.
+    private static func yellowCorner(_ img: UIImage) -> Double {
+        let n = 100
+        guard let cg = img.cgImage, let c = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 0 }
+        let w = Double(cg.width), h = Double(cg.height), k = Double(n) / min(w, h)
+        c.interpolationQuality = .high
+        c.draw(cg, in: CGRect(x: (Double(n) - w * k) / 2, y: (Double(n) - h * k) / 2, width: w * k, height: h * k))
+        guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+        var yellow = 0, all = 0
+        for y in 63..<n { for x in 63..<n where (165...192).contains(x + y) {
+            let i = (y * n + x) * 4
+            all += 1
+            if p[i] > 200, p[i + 1] > 180, p[i + 2] < 110 { yellow += 1 }
+        } }
+        return Double(yellow) / Double(all)
+    }
+
+    private static func outline(_ img: UIImage) -> [Bool]? {
+        guard let cg = img.cgImage, let c = CGContext(data: nil, width: 17, height: 16, bitsPerComponent: 8, bytesPerRow: 17,
+                                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        c.interpolationQuality = .high
+        c.draw(cg, in: CGRect(x: 0, y: 0, width: 17, height: 16))
+        guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return (0..<16).flatMap { y in (0..<16).map { p[y * 17 + $0] > p[y * 17 + $0 + 1] } }
     }
 
     static func square(_ w: Int, _ h: Int) -> Bool { Double(abs(w - h)) <= 0.1 * Double(max(w, h)) }
@@ -75,6 +119,12 @@ final class QualityScan {
     struct CoverFind: Codable {
         var width: Int, height: Int, newWidth: Int, newHeight: Int
         var url: String
+        /// How differently Audible's looks (`QualityRules.distance`).
+        var distance: Int?
+        /// Audible's adds its "Only from Audible" ribbon.
+        var ribbon: Bool?
+        var sameArtwork: Bool { (distance ?? 256) <= QualityRules.sameArtwork }
+        var poor: Bool { min(width, height) < QualityRules.poorCover }
     }
 
     struct ChapterFind: Codable {
@@ -93,6 +143,8 @@ final class QualityScan {
         /// The book's updatedAt when it was checked.
         var stamp: Int64?
         var at: Date
+        /// The cover rules it was checked with.
+        var rules: Int?
         var lowCover = false, weakChapters = false
         var cover: CoverFind?
         var chapters: ChapterFind?
@@ -108,6 +160,9 @@ final class QualityScan {
 
     enum Job { case scan, covers, chapters }
     enum Kind: String { case cover, chapters }
+
+    /// Up when the cover rules change: books are checked again.
+    private static let rules = 3
 
     private var records: [String: Record] = [:]
     /// "cover|id" / "chapters|id": not to be suggested.
@@ -129,6 +184,8 @@ final class QualityScan {
 
     /// Books never looked at (new ones, or another library's).
     func unscanned(_ books: [Book]) -> Int { books.count { $0.isAudioBook && records[$0.id] == nil } }
+    /// Books checked before covers were compared as they are now.
+    func outdated(_ books: [Book]) -> Bool { books.contains { b in records[b.id].map { $0.rules != Self.rules } ?? false } }
 
     func cover(_ id: String) -> CoverFind? { ignored.contains("cover|\(id)") || records[id]?.coverDone == true ? nil : records[id]?.cover }
     func chapters(_ id: String) -> ChapterFind? { ignored.contains("chapters|\(id)") || records[id]?.chaptersDone == true ? nil : records[id]?.chapters }
@@ -144,13 +201,19 @@ final class QualityScan {
         if kind == .chapters { return chapters(id)?.note }
         guard let f = cover(id) else { return nil }
         if CoverCrops.shared.crops[id] != nil { return "You adjusted this cover's position" }
+        if f.distance == nil { return "Not compared yet, scan again" }
+        if !f.sameArtwork { return "Different artwork" }
+        if f.ribbon == true { return "Audible's adds an “Only from Audible” ribbon" }
         return QualityRules.square(f.width, f.height) == QualityRules.square(f.newWidth, f.newHeight) ? nil : "Audible's has a different shape"
     }
 
-    /// The library's books with a better cover (chapters) on Audible, by title.
+    /// The library's books with a better cover (chapters) on Audible, by title, the poorest covers first.
     func books(_ kind: Kind) -> [Book] {
         LibraryStore.shared.books.filter { kind == .cover ? cover($0.id) != nil : chapters($0.id) != nil }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            .sorted {
+                let (a, b) = (kind == .cover && cover($0.id)?.poor == true, kind == .cover && cover($1.id)?.poor == true)
+                return a != b ? a : $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
     }
 
     private static func note(mine: [Chapter], theirs: [Chapter], runtime: Double, duration: Double) -> String? {
@@ -202,7 +265,7 @@ final class QualityScan {
         let all = LibraryStore.shared.books.filter(\.isAudioBook)
         // Checked books again when they changed; the ones Audible couldn't help with, after a month.
         let books = all.filter { b in
-            guard let r = records[b.id], r.stamp == b.updatedAt else { return true }
+            guard let r = records[b.id], r.stamp == b.updatedAt, r.rules == Self.rules else { return true }
             let open = (r.lowCover && r.cover == nil) || (r.weakChapters && r.chapters == nil)
             return open && Date().timeIntervalSince(r.at) > 30 * 86400
         }
@@ -244,7 +307,7 @@ final class QualityScan {
 
     /// Looks at one book. False when something couldn't be reached (asked again next scan).
     private func check(_ b: Book) async -> Bool {
-        var r = Record(stamp: b.updatedAt, at: Date())
+        var r = Record(stamp: b.updatedAt, at: Date(), rules: Self.rules)
         var size: (Int, Int)?
         if b.hasCover != false {
             guard let (code, data) = try? await API.shared.send("/api/items/\(b.id)/cover?raw=1", headers: ["Range": "bytes=0-65535"]) else { return false }
@@ -277,7 +340,13 @@ final class QualityScan {
                     if let s = root.obj("product")?.obj("product_images")?.str("2400"), let url = URL(string: s) {
                         guard let new = await Self.pixels(url) else { return false }
                         if QualityRules.betterCover(size, new) {
-                            r.cover = CoverFind(width: size.0, height: size.1, newWidth: new.0, newHeight: new.1, url: s)
+                            var f = CoverFind(width: size.0, height: size.1, newWidth: new.0, newHeight: new.1, url: s)
+                            guard let u = b.coverURL(width: 600), let mine = await ImageLoader.shared.image(u),
+                                  let small = f.small, let (data, _) = try? await URLSession.shared.data(from: small),
+                                  let theirs = UIImage(data: data) else { return false }
+                            f.distance = QualityRules.distance(mine, theirs)
+                            f.ribbon = QualityRules.addsRibbon(mine, theirs)
+                            r.cover = f
                         }
                     }
                 }
@@ -399,7 +468,10 @@ final class QualityScan {
         SeriesSweep.shared.logQuality(book, "Cover from Audible" + (oldSize.map { " (was \($0.0) × \($0.1))" } ?? ""), cover: backup, run: run)
         records[book.id]?.coverDone = true
         save()
-        await Self.coverChanged(book, (try? await URLSession.shared.data(from: url)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode == 200 ? $0.0 : nil })
+        // (The full picture only for a downloaded book, which keeps its own.)
+        let data = Downloads.shared.localCover(book.id) == nil ? nil
+            : (try? await URLSession.shared.data(from: url)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode == 200 ? $0.0 : nil }
+        await Self.coverChanged(book, data)
         return nil
     }
 
