@@ -805,6 +805,7 @@ class BooksRepository(
             ?: return@withContext "Couldn't reach the server."
         when (code) {
             in 200..299 -> {
+                coverReplaced(itemId)
                 if (runCatching { Services.downloads.downloadedItemIds() }.getOrDefault(emptyList()).contains(itemId)) {
                     val dir = Services.downloadPaths.itemDir(itemId, libraryId)
                     java.io.File(dir, "cover.jpg").delete()
@@ -855,8 +856,26 @@ class BooksRepository(
         if (cover != null) {
             val body = kotlinx.serialization.json.buildJsonObject { put("url", kotlinx.serialization.json.JsonPrimitive(cover)) }.toString()
             failed(runCatching { api.send("/api/items/${b.id}/cover", "POST", body) }.getOrNull()?.first)?.let { return@withContext it }
+            coverReplaced(b.id)
         }
         null
+    }
+
+    /**
+     * The server saved a new cover for [itemId] but changes the book's updatedAt (its
+     * cover address) only minutes later: the covers on screen get a new address now,
+     * and the cached copies at the current one are dropped, so a restart before the
+     * server catches up doesn't bring the old picture back.
+     */
+    private suspend fun coverReplaced(itemId: String) {
+        val base = session.baseUrl.orEmpty()
+        val ts = dao.getBook(itemId)?.let { it.coverUpdatedAt ?: it.updatedAt }
+        val disk = coil.Coil.imageLoader(context).diskCache
+        for (w in listOf(600, CRISP_COVER_PX)) {
+            disk?.remove(BookMapper.coverUrl(itemId, base, width = w, ts = ts))
+            disk?.remove(BookMapper.coverUrl(itemId, base, width = w))
+        }
+        BookMapper.replaced[itemId] = System.currentTimeMillis()
     }
 
     /** The library's authors the server has no photo for (null: it couldn't be asked). */

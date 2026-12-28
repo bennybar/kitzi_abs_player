@@ -151,8 +151,16 @@ object BookMapper {
     // covers with no cache headers, so the image loader keeps them indefinitely
     // (KitziApplication); a replaced cover changes the item's updatedAt, hence the
     // URL, and is fetched fresh.
+    //
+    // The server changes the item's updatedAt only minutes after a new cover is saved,
+    // so a cover replaced from the app also carries [replaced]'s stamp (`&v=`) until
+    // the app restarts.
     fun coverUrl(id: String, baseUrl: String, width: Int = 600, ts: Long? = null): String =
-        "$baseUrl/api/items/$id/cover?width=$width" + (ts?.let { "&ts=$it" } ?: "")
+        "$baseUrl/api/items/$id/cover?width=$width" + (ts?.let { "&ts=$it" } ?: "") +
+            (replaced[id]?.let { "&v=$it" } ?: "")
+
+    /** Books whose cover was replaced from this app, and when. */
+    val replaced = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /**
      * The same server cover at a larger width, for the full-screen player where it

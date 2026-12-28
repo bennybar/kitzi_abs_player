@@ -631,7 +631,11 @@ fun BookDetailScreen(itemId: String, onPlay: () -> Unit, onBack: () -> Unit) {
     }
 
     if (showAudibleCover) {
-        com.bennybar.kitzi.ui.audible.AudibleCoverDialog(b, onDismiss = { showAudibleCover = false })
+        com.bennybar.kitzi.ui.audible.AudibleCoverDialog(b, onDismiss = {
+            showAudibleCover = false
+            // A saved cover gets a new address (BookMapper.replaced): pick it up.
+            scope.launch { book = Services.books.getBook(itemId) ?: book }
+        })
     }
 
     if (showAudibleChapters) {
