@@ -139,7 +139,7 @@ struct CoverImage: View {
                 }
             }
             .clipped()
-        .task(id: resolved) {
+        .task(id: "\(resolved?.absoluteString ?? "")#\(book.map { CoverCrops.shared.replaced[$0.id] ?? 0 } ?? 0)") {
             guard let u = resolved else { return }
             if let c = ImageLoader.shared.cached(u) { self.image = c; return }
             let hadOne = ImageLoader.shared.cachedAny(u) != nil

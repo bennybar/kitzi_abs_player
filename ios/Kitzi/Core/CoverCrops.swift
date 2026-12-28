@@ -22,6 +22,17 @@ final class CoverCrops {
         if let d = Store.d.data(forKey: key), let c = try? JSONDecoder().decode([String: Crop].self, from: d) { crops = c }
     }
 
+    /// Books whose cover was replaced from here, counted: shown covers load again.
+    /// The server changes the book's updatedAt, which cover addresses carry, only a
+    /// little later, so right away the address is the old one.
+    private(set) var replaced: [String: Int] = [:]
+
+    func coverReplaced(_ book: Book) {
+        // The sizes the app asks for (lists, the book's page and player, downloads).
+        for w in [600, 1000, 1200] { if let u = book.coverURL(width: w) { ImageLoader.shared.forget(u) } }
+        replaced[book.id, default: 0] += 1
+    }
+
     func set(_ id: String, _ crop: Crop?) {
         crops[id] = (crop == nil || crop == Crop()) ? nil : crop
         Store.set(try? JSONEncoder().encode(crops), key)
@@ -193,6 +204,7 @@ struct AudibleCoverSheet: View {
         case .some(200..<300):
             // The crop was for the old picture.
             CoverCrops.shared.set(book.id, nil)
+            CoverCrops.shared.coverReplaced(book)
             // A downloaded copy keeps its own cover file (offline, the lock screen).
             if let local = Downloads.shared.localCover(book.id),
                let (data, resp) = try? await URLSession.shared.data(from: url),

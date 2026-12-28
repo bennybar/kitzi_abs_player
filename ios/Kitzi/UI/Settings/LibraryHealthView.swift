@@ -439,8 +439,9 @@ struct LibraryHealthView: View {
             return why
         }
         // The server fetches the picture itself.
-        if let cover, let why = failed((try? await API.shared.send("/api/items/\(b.id)/cover", method: "POST", body: ["url": cover]))?.0) {
-            return why
+        if let cover {
+            if let why = failed((try? await API.shared.send("/api/items/\(b.id)/cover", method: "POST", body: ["url": cover]))?.0) { return why }
+            CoverCrops.shared.coverReplaced(b)
         }
         return nil
     }
