@@ -469,7 +469,7 @@ struct PlayerScrubber: View {
     }
 }
 
-/// "Back to 1:02:03" after a jump: shown while the place is more than 5 s away.
+/// "Back to 1:02:03" for 10 s after a jump, while the place is more than 5 s away.
 private struct BackToPill: View {
     @Environment(Player.self) private var player
     @Environment(AppSettings.self) private var settings
@@ -480,7 +480,7 @@ private struct BackToPill: View {
         let shown = back.map { abs($0 - player.position) > 5 } ?? false
         HStack {
             if shown, let back {
-                Button { player.seek(to: back) } label: {
+                Button { player.undoJump() } label: {
                     Label("Back to \(Format.clock(back))", systemImage: "arrow.uturn.backward")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 9)

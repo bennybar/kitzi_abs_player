@@ -79,8 +79,9 @@ final class Player {
     /// Per book: louder, soft-limited audio; and running fast through silences.
     private(set) var voiceBoost = false
     private(set) var skipSilence = false
-    /// Where the last jump (seek of more than a few seconds) started, for "Last position".
+    /// Where the last jump (seek of more than a few seconds) started, for "Back to …": kept 10 s.
     private(set) var positionBeforeLastJump: Double?
+    @ObservationIgnored private var forgetJump: Task<Void, Never>?
     /// Bumped on every user seek (the end-of-chapter sleep timer re-targets on it).
     private(set) var seekGeneration = 0
     private(set) var online = true
@@ -726,7 +727,14 @@ final class Player {
         // moves on, a download may be deleted), which a slip of the scrubber
         // shouldn't do. The last seconds still play out and finish it.
         let target = min(max(sec, 0), max(np.totalSec - 10, 0))
-        if isJump && abs(target - position) > 5 { positionBeforeLastJump = position }
+        if isJump && abs(target - position) > 5 {
+            positionBeforeLastJump = position
+            forgetJump?.cancel()
+            forgetJump = Task {
+                try? await Task.sleep(for: .seconds(10))
+                if !Task.isCancelled { positionBeforeLastJump = nil }
+            }
+        }
         let (i, off) = Self.locate(target, np.tracks)
         if i != trackIndex || av.currentItem == nil {
             setTrack(i, offset: off)
@@ -744,6 +752,14 @@ final class Player {
         // In the background the sleep timer sleeps minutes at a time: it counts again from here.
         SleepTimer.shared.wake()
         if report { scheduleSeekReport() }
+    }
+
+    /// Back to where the last jump started ("Back to …").
+    func undoJump() {
+        guard let back = positionBeforeLastJump else { return }
+        forgetJump?.cancel()
+        positionBeforeLastJump = nil
+        seek(to: back, isJump: false)
     }
 
     /// One report 2.5 s after the last seek (scrubbing sends many).
