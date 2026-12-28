@@ -85,9 +85,12 @@ struct LibraryHealthView: View {
     @State private var fillingAuthors = false
     /// How many books' series differ from Audible's (nil while checking): the sweep's badge.
     @State private var seriesDiffer: Int?
+    @State private var quality = QualityScan.shared
 
     var body: some View {
         let groups = found.map { i, _ in (i, books(i)) }
+        let lowCovers = library.books.count { quality.cover($0.id) != nil }
+        let poorChapters = library.books.count { quality.chapters($0.id) != nil }
         List {
             Section {
                 NavigationLink { SeriesSweepView() } label: {
@@ -102,11 +105,27 @@ struct LibraryHealthView: View {
                         Image(systemName: "arrow.triangle.2.circlepath")
                     }
                 }
+                NavigationLink { QualityView().countlyView("Covers and Chapters") } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Improve Covers and Chapters")
+                            if quality.job != nil {
+                                ProgressView(value: Double(quality.done), total: Double(max(quality.total, 1)))
+                            } else if lowCovers + poorChapters > 0 {
+                                Text([lowCovers > 0 ? "\(lowCovers) \(lowCovers == 1 ? "cover" : "covers")" : nil,
+                                      poorChapters > 0 ? "chapters of \(poorChapters) \(poorChapters == 1 ? "book" : "books")" : nil].compactMap { $0 }.joined(separator: ", "))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "wand.and.stars")
+                    }
+                }
             } footer: {
-                Text("The whole library at once: every difference asked a series at a time, with a log you can undo from.")
+                Text("Sweep Series: every difference asked a series at a time, with a log you can undo from.")
             }
             let authors = noPhoto.filter { !authorsDone.contains($0.name) }
-            if groups.allSatisfy({ $0.1.isEmpty }), checks.toCheck.isEmpty, authors.isEmpty {
+            if lowCovers + poorChapters == 0, groups.allSatisfy({ $0.1.isEmpty }), checks.toCheck.isEmpty, authors.isEmpty {
                 ContentUnavailableView("All in order", systemImage: "checkmark.seal",
                                        description: Text("Every book has a cover, a description, its narrator, a year, a publisher, an Audible match and chapters, and every author a photo."))
                     .listRowBackground(Color.clear)
@@ -135,7 +154,7 @@ struct LibraryHealthView: View {
                                 .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(stopAll)
                         } else if issue != .chapters, books.count > 1 {
                             Button("Fix All") { confirmAll = issue }
-                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil || fillingAuthors)
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil || fillingAuthors || quality.job != nil)
                         }
                     }
                 } footer: {
@@ -157,7 +176,7 @@ struct LibraryHealthView: View {
                                 .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(stopAll)
                         } else if authors.count > 1 {
                             Button("Fix All") { confirmAuthors = true }
-                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil)
+                                .buttonStyle(.bordered).controlSize(.small).textCase(nil).disabled(fixingAll != nil || quality.job != nil)
                         }
                     }
                 } footer: {

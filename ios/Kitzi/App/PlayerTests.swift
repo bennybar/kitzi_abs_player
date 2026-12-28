@@ -579,6 +579,34 @@ enum YearTests {
     }
 }
 
+/// When covers and chapters count as poor, and Audible's as better (KITZI_TEST_OPEN=qualitytest): pure rules.
+enum QualityTests {
+    static func check(_ name: String, _ ok: Bool) { print("KITZITEST quality \(name) ok=\(ok)") }
+
+    static func run() {
+        typealias Q = QualityRules
+        let h = 3600.0
+        func n(_ c: Int, _ f: (Int) -> String) -> [String] { (1...c).map(f) }
+        check("low cover", Q.isLow(99, 132) && Q.isLow(500, 495) && !Q.isLow(500, 500))
+        check("larger cover", Q.betterCover((300, 300), (2400, 2400)) && !Q.betterCover((393, 600), (400, 400)) && !Q.betterCover((488, 488), (900, 900)))
+        check("shape", Q.square(365, 400) && !Q.square(393, 600))
+        check("numbers", Q.weakness(n(87) { String(format: "%03d", $0) }, durationSec: 10 * h) == .numbers)
+        check("tracks", Q.weakness(n(32) { "Disc 1, Track \($0)" }, durationSec: 3 * h) == .numbers)
+        check("file names", Q.weakness(n(38) { "Recursion - 0\($0)" }, durationSec: 10 * h) == .names)
+        check("chapter N is fine", Q.weakness(n(64) { "Chapter \($0)" }, durationSec: 15 * h) == nil)
+        check("Ch.N name is fine", Q.weakness(n(26) { "Ch.\($0) The Martian" }, durationSec: 10 * h) == nil)
+        check("long", Q.weakness(n(6) { "Chapter \($0)" }, durationSec: 7 * h) == .long)
+        check("missing", Q.weakness([], durationSec: 6 * h) == .missing && Q.weakness(["All"], durationSec: 6 * h) == .missing)
+        check("short book, one chapter", Q.weakness(["All"], durationSec: 0.5 * h) == nil)
+        check("real names", Q.weakness(["Autopsy Room Four", "The Man in the Black Suit", "All That You Love"], durationSec: 2 * h) == nil)
+        check("named", Q.named(["Autopsy Room Four", "The Man in the Black Suit"]) == 2 && Q.named(n(20) { "Chapter \($0)" }) == 0
+              && Q.named(["Chapter One", "Chapter Twenty-Two", "Part IV"]) == 0 && Q.named(["Chapter One: Emissary", "Chapter Two: Launch"]) == 2
+              && Q.named(n(6) { "The Road - \($0)" }) == 0)
+        check("fits", Q.fits(36100, 36000) && !Q.fits(36500, 36000) && Q.fitsClosely(36004, 36000) && !Q.fitsClosely(36010, 36000))
+        print("KITZITEST done")
+    }
+}
+
 enum WorkTests {
     /// A fake 20-step job through BackgroundWork, for the system's progress UI (KITZI_TEST_OPEN=worktest).
     static func run() async {

@@ -331,8 +331,13 @@ final class API {
     func saveChapters(_ itemId: String, _ chapters: [Chapter], durationSec: Double) async -> String? {
         let body: [[String: Any]] = chapters.enumerated().map { i, c in
             let end = i + 1 < chapters.count ? chapters[i + 1].startSec : durationSec
-            return ["id": i, "start": c.startSec, "end": max(end, c.startSec), "title": c.title]
+            // (The server refuses a chapter with no title.)
+            return ["id": i, "start": c.startSec, "end": max(end, c.startSec), "title": c.title.isEmpty ? "Chapter \(i + 1)" : c.title]
         }
+        return await sendChapters(itemId, body)
+    }
+
+    func sendChapters(_ itemId: String, _ body: [[String: Any]]) async -> String? {
         guard let (code, _) = try? await send("/api/items/\(itemId)/chapters", method: "POST", body: ["chapters": body]) else {
             return "Couldn't reach the server."
         }
@@ -340,6 +345,30 @@ final class API {
         case 200..<300: return nil
         case 403: return "Your account isn't allowed to edit books on this server."
         default: return "The server refused the chapters (\(code))."
+        }
+    }
+
+    /// Uploads a picture as the book's cover. Nil, or why it couldn't.
+    func uploadCover(_ itemId: String, _ data: Data) async -> String? {
+        guard let base, let url = URL(string: "\(base)/api/items/\(itemId)/cover") else { return "Couldn't reach the server." }
+        // The server goes by the file name's extension.
+        let ext = data.starts(with: [0x89, 0x50]) ? "png" : data.starts(with: [0x52, 0x49, 0x46, 0x46]) ? "webp" : "jpg"
+        let mark = "kitzi-\(UUID().uuidString)"
+        var body = Data("--\(mark)\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"cover.\(ext)\"\r\nContent-Type: image/\(ext == "jpg" ? "jpeg" : ext)\r\n\r\n".utf8)
+        body.append(data)
+        body.append(Data("\r\n--\(mark)--\r\n".utf8))
+        func post() async -> Int? {
+            var r = authorized(url, method: "POST")
+            r.setValue("multipart/form-data; boundary=\(mark)", forHTTPHeaderField: "Content-Type")
+            return ((try? await session.upload(for: r, from: body))?.1 as? HTTPURLResponse)?.statusCode
+        }
+        var code = await post()
+        if code == 401, await refresh() { code = await post() }
+        switch code {
+        case .some(200..<300): return nil
+        case .some(403): return "Your account isn't allowed to upload covers on this server."
+        case .some(let c): return "The server didn't take the cover (\(c))."
+        case nil: return "Couldn't reach the server."
         }
     }
 

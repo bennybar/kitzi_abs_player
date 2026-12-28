@@ -501,7 +501,7 @@ private struct GroupCard: View {
 }
 
 /// Every change the sweep (or its Undo) made, a sweep at a time: series, and
-/// Audible matches saved from Library Health.
+/// Audible matches, covers and chapters saved from Library Health.
 struct SeriesLogView: View {
     @State private var sweep = SeriesSweep.shared
     @State private var undoing: Set<UUID> = []
@@ -554,7 +554,10 @@ struct SeriesLogView: View {
                 .opacity(e.undone ? 0.5 : 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                if let asin = e.asin {
+                if let change = e.change {
+                    Text(change).font(.caption).lineLimit(2)
+                        .strikethrough(e.undone).foregroundStyle(e.undone ? .secondary : Color.accentColor)
+                } else if let asin = e.asin {
                     Text("Audible match: \(e.match ?? asin)").font(.caption).lineLimit(2)
                         .strikethrough(e.undone).foregroundStyle(e.undone ? .secondary : Color.accentColor)
                 } else {
@@ -570,7 +573,7 @@ struct SeriesLogView: View {
                 if let err = e.error { Text(err).font(.caption2).foregroundStyle(.red) }
             }
             Spacer(minLength: 6)
-            if e.error == nil {
+            if e.error == nil, e.change == nil || e.oldCover != nil || e.oldChapters != nil {
                 if e.undone {
                     Text("Undone").font(.caption).foregroundStyle(.secondary)
                 } else if undoing.contains(e.id) {

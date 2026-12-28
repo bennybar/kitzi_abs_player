@@ -983,7 +983,7 @@ struct AudibleChaptersSheet: View {
         let d = book.durationSec ?? (chapters.last?.startSec ?? 0)
         // Chapters past the end of this edition are dropped.
         let fitting = chapters.filter { $0.startSec < d }
-        if let why = await API.shared.saveChapters(book.id, fitting, durationSec: d) {
+        if let why = await QualityScan.shared.replaceChapters(book, with: fitting, durationSec: d) {
             Haptics.failure()
             error = why
             return

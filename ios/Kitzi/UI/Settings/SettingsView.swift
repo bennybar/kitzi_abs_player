@@ -66,7 +66,7 @@ struct SettingsView: View {
                     Text("Checked a few times a day in the background (iOS decides exactly when), and when you open Kitzi.")
                 }
             }
-            if show("library", "listening stats", "active library", "resync", "profile", "stats", "health", "missing", "match", "year", "review") {
+            if show("library", "listening stats", "active library", "resync", "profile", "stats", "health", "missing", "match", "year", "review", "covers", "chapters", "quality") {
                 Section("Library") {
                     NavigationLink { StatsView().countlyView("Stats") } label: { Label("Listening Stats", systemImage: "chart.bar") }
                     NavigationLink { YearInReviewView().countlyView("Year in Review") } label: { Label("Year in Review", systemImage: "sparkles") }

@@ -157,7 +157,7 @@ struct AudibleCoverSheet: View {
                         }
                     }
                     .padding(.horizontal, 20)
-                    Text("Replaces the book's cover on your server, for every app and device. An adjusted crop is reset.")
+                    Text("Replaces the book's cover on your server, for every app and device. An adjusted crop is reset. You can undo it in Library Health, Changes Log.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
                 }
@@ -199,36 +199,15 @@ struct AudibleCoverSheet: View {
         guard let url else { return }
         saving = true
         defer { saving = false }
-        let code = (try? await API.shared.send("/api/items/\(book.id)/cover", method: "POST", body: ["url": url.absoluteString]))?.0
-        switch code {
-        case .some(200..<300):
-            // The crop was for the old picture.
-            CoverCrops.shared.set(book.id, nil)
-            CoverCrops.shared.coverReplaced(book)
-            // A downloaded copy keeps its own cover file (offline, the lock screen).
-            if let local = Downloads.shared.localCover(book.id),
-               let (data, resp) = try? await URLSession.shared.data(from: url),
-               (resp as? HTTPURLResponse)?.statusCode == 200, UIImage(data: data) != nil {
-                try? data.write(to: local)
-                ImageLoader.shared.forget(local)
-            }
-            // The new cover has a new address (the book's updatedAt).
-            await LibraryStore.shared.refreshNewest()
-            if Player.shared.nowPlaying?.book.id == book.id {
-                Player.shared.loadArtwork(LibraryStore.shared.books.first { $0.id == book.id } ?? book)
-            }
-            Haptics.success()
-            Toast.show("Cover saved to your server")
-            dismiss()
-        case .some(403):
+        if let why = await QualityScan.shared.replaceCover(book, with: url) {
             Haptics.failure()
-            Toast.show("Your account isn't allowed to change covers on this server.")
-        case .some(let c):
-            Haptics.failure()
-            Toast.show("The server didn't take it (\(c)).")
-        case nil:
-            Haptics.failure()
-            Toast.show("Couldn't reach the server.")
+            Toast.show(why)
+            return
         }
+        // The new cover has a new address (the book's updatedAt).
+        await LibraryStore.shared.refreshNewest()
+        Haptics.success()
+        Toast.show("Cover saved to your server")
+        dismiss()
     }
 }

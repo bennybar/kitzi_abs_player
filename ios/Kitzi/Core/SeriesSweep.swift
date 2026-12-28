@@ -63,12 +63,19 @@ final class SeriesSweep {
         /// series, and the Audible book's title.
         var asin: String?
         var match: String?
+        /// A cover or chapters replaced from Audible: what changed, and the old ones
+        /// (the cover's file in `backup`, the chapters as the server had them).
+        var change: String?
+        var oldCover: String?
+        var oldChapters: [SavedChapter]?
         var line: String {
-            let what = asin.map { "Audible match: \(match ?? $0) (\($0))" } ?? SeriesSync.Change.summary(before, after)
+            let what = change ?? asin.map { "Audible match: \(match ?? $0) (\($0))" } ?? SeriesSync.Change.summary(before, after)
             let when = at.formatted(date: .abbreviated, time: .shortened)
             return "\(when)  \(title): \(what.isEmpty ? "no change" : what)\(error.map { "  ✗ \($0)" } ?? "")\(undone ? "  (undone)" : "")"
         }
     }
+
+    struct SavedChapter: Codable { var title: String; var start: Double; var end: Double }
 
     enum Phase: Equatable { case idle, scanning, review, applying(done: Int, total: Int), finished(saved: Int, failed: Int) }
 
@@ -97,6 +104,7 @@ final class SeriesSweep {
 
     private func saveLog() {
         // The newest 1000 writes.
+        for old in log.dropLast(1000).compactMap(\.oldCover) { try? FileManager.default.removeItem(at: Self.backup(old)) }
         log = Array(log.suffix(1000))
         try? JSONEncoder().encode(log).write(to: Self.logFile, options: .atomic)
     }
@@ -277,6 +285,21 @@ final class SeriesSweep {
     func clearLog() {
         log = []
         try? FileManager.default.removeItem(at: Self.logFile)
+        try? FileManager.default.removeItem(at: Self.backupDir)
+    }
+
+    /// Covers replaced from Audible, as they were.
+    private static let backupDir = Store.supportDir.appendingPathComponent("cover_backups")
+    static func backup(_ name: String) -> URL {
+        try? FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        return backupDir.appendingPathComponent(name)
+    }
+
+    /// Logs a cover or chapters replaced from Audible, with the old ones for Undo.
+    func logQuality(_ book: Book, _ change: String, cover: String? = nil, chapters: [SavedChapter]? = nil, error: String? = nil, run: UUID?) {
+        log.append(LogEntry(at: Date(), bookId: book.id, title: book.title, before: [], after: [], error: error, sweep: run,
+                            change: change, oldCover: cover, oldChapters: chapters))
+        saveLog()
     }
 
     func reset() {
@@ -295,7 +318,27 @@ final class SeriesSweep {
     /// Puts a logged book's series (or Audible id) back as they were. Nil, or why it couldn't.
     func undo(_ entry: LogEntry) async -> String? {
         let error: String?
-        if entry.asin != nil {
+        if let old = entry.oldChapters {
+            error = await API.shared.sendChapters(entry.bookId, old.enumerated().map { i, c in
+                ["id": i, "start": c.start, "end": c.end, "title": c.title.isEmpty ? "Chapter \(i + 1)" : c.title]
+            })
+            if error == nil {
+                QualityScan.shared.restored(entry.bookId, .chapters)
+                Player.shared.chaptersChanged(entry.bookId, old.map { Chapter(title: $0.title, startSec: $0.start) })
+            }
+        } else if let old = entry.oldCover {
+            if let data = try? Data(contentsOf: Self.backup(old)) {
+                error = await API.shared.uploadCover(entry.bookId, data)
+                if error == nil {
+                    QualityScan.shared.restored(entry.bookId, .cover)
+                    if let b = LibraryStore.shared.byId[entry.bookId] { await QualityScan.coverChanged(b, data) }
+                }
+            } else {
+                error = "The old cover isn't on this iPhone any more."
+            }
+        } else if entry.change != nil {
+            error = "There's no old cover to put back."
+        } else if entry.asin != nil {
             // Saved only where there was none: back to none, and the match not used again.
             error = await API.shared.setAsin(entry.bookId, "") ? nil : "Couldn't undo the Audible match for \(entry.title)."
             if error == nil { AudibleRating.shared.reject(entry.bookId, asin: entry.asin) }

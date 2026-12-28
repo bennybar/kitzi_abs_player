@@ -162,6 +162,7 @@ struct MainView: View {
                 return
             }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "yeartest" { await YearTests.run(); return }
+            if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "qualitytest" { QualityTests.run(); return }
             if ProcessInfo.processInfo.environment["KITZI_TEST_OPEN"] == "worktest" { await WorkTests.run(); return }
             // KITZI_TEST_OPEN=coldresume: let the launch auto-load the last book, wait
             // 25 s (the test moves it on the server), then resume 8 s and pause.
@@ -367,6 +368,7 @@ struct LoginView: View {
             Achew.shared.clear()
             Radar.shared.followedNarrators = []
             SeriesSweep.shared.clearLog()
+            QualityScan.shared.clear()
             try? FileManager.default.removeItem(at: YearReview.cacheFile)
         }
         Store.set(account, "last_account")

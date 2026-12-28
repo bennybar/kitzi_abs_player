@@ -20,7 +20,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #if DEBUG
         // Test hook: sign in from the environment (simulator runs only).
         let env = ProcessInfo.processInfo.environment
-        if let server = env["KITZI_TEST_SERVER"], let user = env["KITZI_TEST_USER"], let pass = env["KITZI_TEST_PASS"], !Session.shared.signedIn {
+        if let server = env["KITZI_TEST_SERVER"], let user = env["KITZI_TEST_USER"], let pass = env["KITZI_TEST_PASS"],
+           !Session.shared.signedIn || Session.shared.baseURL != server {
             Task { _ = await API.shared.login(base: server, username: user, password: pass) }
         }
         if let url = env["KITZI_ACHEW_URL"] {
